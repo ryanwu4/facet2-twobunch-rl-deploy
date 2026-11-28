@@ -27,7 +27,12 @@ import numpy as np
 
 from .controller import transform
 
-SETTINGS = {"k": 2.0, "oscillation_size": 0.1, "decay_rate": 1.0}      # Xopt's defaults
+# Tuned in twobunch-s2e-rl's deploy simulation (es_runner_sim, seed 7, 50 settings; scored on seed 4242; 11-28). Xopt's
+# defaults (k 2, oscillation 0.1) did worse than no action there: the per-step phase wander turns k x the cost into
+# phase noise. The 128-step best had decay 0.99, which shrinks the dither to 28 % by step 128 and leaves ES unable to
+# follow a goal change or the drift later on; this setting without decay tied it over 512 steps (+0.6 um, 90 % interval
+# -0.5 to +1.6) and dithers less (about +-0.35 deg L1, +-0.5 deg L2).
+SETTINGS = {"k": 0.25, "oscillation_size": 0.35, "decay_rate": 1.0}
 WEIGHTS = {"bunch_spacing": 1.0, "drive_sigma_z": 0.5}                 # the training reward's goal weights
 DT = 2 * np.pi / 10                     # Xopt: 2 pi / (10 x the highest dither frequency), which is 1 for two controls
 
