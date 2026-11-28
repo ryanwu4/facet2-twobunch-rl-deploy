@@ -15,7 +15,7 @@ from twobunch_deploy import acquire, machine, pvs, session
 
 
 def test_pvs():
-    assert all(name in pvs.READ for name in [*pvs.BLEN, *pvs.DRIFT, *pvs.MAGNETS])
+    assert all(name in pvs.READ for name in [*pvs.BLEN, *pvs.DRIFT, *pvs.MAGNETS, *pvs.BEAM])
     assert [name.split(":")[1] for name in pvs.BLEN] == ["IN10", "LI11", "LI14", "LI20"]
     assert all(name.endswith(":BRAWBR") for name in pvs.BLEN)                   # read at beam rate
     assert list(pvs.MAGNETS_IN_DAQ) == list(pvs.MAGNETS)
@@ -97,3 +97,15 @@ def test_pv_log_beside_a_monitor(replay, tmp_path, monkeypatch):
         logged |= {int(p) for n, p in zip(z["name"], z["pulse_id"]) if n == name}
     assert len(files) >= 2 and len(during) == 30                    # one per frame, as test_drift_test
     assert {u.pulse_id for u in during[1:]} <= logged
+
+
+@needs_daq
+def test_pv_log_default_names(replay, tmp_path, monkeypatch):
+    """Started without names, the PV log records the L1 and L2 phase, bunch-length, beam (R16, 11-27) and TCAV PVs."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    replay("roi")
+    session.start_pv_log()
+    time.sleep(3)
+    session.stop_pv_log()
+    logged = {str(n) for f in tmp_path.glob("*_V2/pvlog_*.npz") for n in np.load(f)["name"]}
+    assert logged == {*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.BEAM, pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE}

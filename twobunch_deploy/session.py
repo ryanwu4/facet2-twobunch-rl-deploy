@@ -484,11 +484,11 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
 
     Without both polarities, an off frame or a cut the reading is invalid (its checks say which), but everything the
     frames allow is still computed and recorded. Saves data/<date>_S5/step_<HHMMSS>.json (the reading and its checks,
-    counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV and each bunch-length
-    and drift PV over the capture (acquire.summarise), each magnet read just before it (None if it didn't answer),
-    timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag, drop, intensity, beam x RMS and band
-    statistics) and .npz (every frame's hand crop with the same, every update, the reference and the two median
-    frames).
+    counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV, each bunch-length
+    and drift PV and each beam PV over the capture (acquire.summarise), each magnet read just before it (None if
+    it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag, drop, intensity, beam
+    x RMS and band statistics) and .npz (every frame's hand crop with the same, every update, the reference and the two
+    median frames).
     """
     import resource
     import numpy as np
@@ -539,6 +539,7 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "checks": read.checks, "valid": all(read.checks.values()),
         "phases": {name: acquire.summarise(capture.updates, name) for name in [*pvs.L1, *pvs.L2]},
         "drift": {name: acquire.summarise(capture.updates, name) for name in [*pvs.BLEN, *pvs.DRIFT]},
+        "beam": {name: acquire.summarise(capture.updates, name) for name in pvs.BEAM},
         "magnets": {name: None if m is None else m["value"] for name, m in magnets.items()},
         "timing_s": {"capture": captured - start, "reading": done - captured},
         "peak_memory_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
@@ -729,9 +730,9 @@ _pv_log: dict | None = None     # the running PV log: its thread and stop event
 
 def start_pv_log(names: list[str] | None = None, file_s: float = 3600) -> None:
     """R16, optional (off unless started; Ryan 11-26): a background thread records every update of `names` (default
-    the L1 and L2 phase, bunch-length and TCAV PVs, about 140 a second at 10 Hz) over the whole session, between steps
-    and during holds too, one file per `file_s` (data/<date>_V2/pvlog_<HHMMSS>.npz: each update's PV, pulse ID,
-    timestamp and value). Runs beside step()'s own monitors. stop_pv_log() saves the last file and ends it."""
+    the L1 and L2 phase, bunch-length, beam and TCAV PVs, about 240 a second at 10 Hz) over the whole session,
+    between steps and during holds too, one file per `file_s` (data/<date>_V2/pvlog_<HHMMSS>.npz: each update's PV,
+    pulse ID, timestamp and value). Runs beside step()'s own monitors. stop_pv_log() saves the last file and ends it."""
     import threading
 
     import epics
@@ -740,7 +741,7 @@ def start_pv_log(names: list[str] | None = None, file_s: float = 3600) -> None:
     global _pv_log
     if _pv_log is not None:
         raise RuntimeError("the PV log is already running")
-    names = names or [*pvs.L1, *pvs.L2, *pvs.BLEN, pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
+    names = names or [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.BEAM, pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
     stop = threading.Event()
     epics.ca.use_initial_context()          # made here, in the main thread; CAThread attaches the log's thread to it
     thread = epics.ca.CAThread(target=_pv_log_loop, args=(names, file_s, stop), daemon=True)

@@ -100,6 +100,31 @@ DRIFT = {
     "LI14:KLYS:51:AMPL": "LI14 klystron 5 amplitude readback",
 }
 
+# Beam PVs (R16, Ryan 11-27), monitored during each step's capture beside the drift monitors: the charge (the
+# BC11 loss grows with the L1 chirp), the energy at the three dispersive points (whether the energy feedbacks held),
+# the injector RF (taken as fixed by the policy) and the laser. Names checked on srv01 at 10 Hz beam on 11-27
+# (to_srv01/v2_pv_check.py, data/srv01/pv_check_v2): the BR names update every shot with its pulse ID; the toroids'
+# TMIT and TMIT_PC names only at 2 Hz without one, and TORO:LI20:3255 read 0. The injector klystrons by station: 10-4
+# is L0B; 10-3 is the gun by the phase signal Zack named (ACCL:LI10:31:PHASE_W0CH6), L0A in the 2024 ardml notebook.
+# Their readbacks show the RF feedbacks at work: in the E300 and E331 runs they moved by degrees while the cavity
+# probes under them held to 0.02 deg (xtcav-gpsr-tuning stageG_log.md).
+BEAM = {
+    "TORO:IN10:591:TMITBR": "injector toroid, electrons",
+    "TORO:LI11:360:TMITBR": "toroid after BC11, electrons",
+    "TORO:LI20:2040:TMITBR": "sector 20 toroid, electrons",
+    "BPMS:LI11:333:XBR": "BC11 energy BPM x, mm",
+    "BPMS:LI14:801:XBR": "BC14 energy BPM x, mm",
+    "BPMS:LI20:2445:XBR": "BC20 energy BPM (M11E, design dispersion 120 mm) x, mm",
+    "KLYS:LI10:31:FB:FAST_PACTBR": "injector klystron 10-3 phase readback, deg",
+    "KLYS:LI10:31:AMPL": "injector klystron 10-3 amplitude readback, % (about 1 Hz)",
+    "KLYS:LI10:31:PDES": "injector klystron 10-3 phase setpoint, deg",
+    "KLYS:LI10:41:FB:FAST_PACTBR": "L0B klystron (10-4) phase readback, deg",
+    "KLYS:LI10:41:AMPL": "L0B klystron (10-4) amplitude readback, % (about 1 Hz)",
+    "KLYS:LI10:41:PDES": "L0B klystron (10-4) phase setpoint, deg",
+    "LASR:LT10:930:PWR": "UV laser power, uJ",
+    "PMTR:HT10:950:PWR": "laser heater power meter, mJ",
+}
+
 # Magnets (S8), read once at the start of each step and by optics_test(): supply readbacks (BACT), under the DAQ's
 # names (nonBSA_List_S20Magnets, nonBSA_List_S19).
 # - The final-focus and spectrometer quads (kG), named as in F2_live_model's unaliased-elements.csv. The DAQ values
@@ -182,4 +207,5 @@ READ: dict[str, str] = {
     **{name: f"{what} (S6)" for name, what in L1.items()},
     **{name: f"{what} (S7)" for name, what in L2.items()},
     **{name: f"{what} (S8)" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
+    **{name: f"{what} (R16)" for name, what in BEAM.items()},
 }

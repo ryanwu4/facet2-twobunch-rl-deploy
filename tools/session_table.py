@@ -7,8 +7,9 @@ One row per event of the day's episode logs, in time order:
 - proposal: the reading (spacing, sigma_z), the goal, the policy's action, the change asked and clipped, the decision
   and what was applied, the net move, budget and step, the period since the last advance, the ledger writes that
   applied it, and from the step record of its reading: validity, the reading, frames kept per polarity, the median
-  of every phase and bunch-length PV over the capture, and each polarity's median drive-witness offset on the screen
-  in the first and second halves of the capture (R7: whether the beam was still settling after a write);
+  of every phase, bunch-length, drift and beam PV (charge, energy BPMs, injector RF, laser) over the capture,
+  and each polarity's median drive-witness offset on the screen in the first and second halves of the capture (R7:
+  whether the beam was still settling after a write);
 - hold: the failed checks and whether they were beam-state ones, with the step record's fields;
 - the episode's start, goal changes, restarts, alerts, and each run's start and stop with its reason.
 """
@@ -38,8 +39,8 @@ def step_fields(path: Path) -> dict:
     out = {"valid": r["valid"], "cut_polarity": r.get("cut_polarity"), "streak_um_per_deg": r["streak_um_per_deg"],
            "frames_plus": r["polarity"]["+"].get("kept"), "frames_minus": r["polarity"]["-"].get("kept")}
     out.update({f"read_{k}": v for k, v in (r["reading"] or {}).items()})
-    for kind in ("phases", "drift"):
-        out.update({f"median {name}": s.get("median") for name, s in r[kind].items()})
+    for kind in ("phases", "drift", "beam"):                   # step records before 11-27 have no "beam"
+        out.update({f"median {name}": s.get("median") for name, s in r.get(kind, {}).items()})
     out.update(halves(r.get("per_frame")))
     return out
 

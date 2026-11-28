@@ -91,6 +91,8 @@ PER_SHOT = {**{name: ("BSA_List_S11RF", name.removesuffix("BR")) for name in pvs
 # The drift PVs are in none of TEST_15668's lists: the soft IOC serves each a different constant, so a test sees a PV
 # read under another's name.
 DRIFT_STAND_IN = {name: 100.0 + i for i, name in enumerate(pvs.DRIFT)}
+# The beam PVs (R16) the same way: TEST_15668 has the toroids, BPMs and laser power, but not under their live BR names.
+BEAM_STAND_IN = {name: 200.0 + i for i, name in enumerate(pvs.BEAM)}
 
 
 def shot_values(daq_names: dict) -> dict:
