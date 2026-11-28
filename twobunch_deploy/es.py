@@ -27,12 +27,14 @@ import numpy as np
 
 from .controller import transform
 
-# Tuned in twobunch-s2e-rl's deploy simulation (es_runner_sim, seed 7, 50 settings; scored on seed 4242; 11-28). Xopt's
-# defaults (k 2, oscillation 0.1) did worse than no action there: the per-step phase wander turns k x the cost into
-# phase noise. The 128-step best had decay 0.99, which shrinks the dither to 28 % by step 128 and leaves ES unable to
-# follow a goal change or the drift later on; this setting without decay tied it over 512 steps (+0.6 um, 90 % interval
-# -0.5 to +1.6) and dithers less (about +-0.35 deg L1, +-0.5 deg L2).
-SETTINGS = {"k": 0.25, "oscillation_size": 0.35, "decay_rate": 1.0}
+# Tuned in twobunch-s2e-rl's deploy simulation (es_runner_sim on es-baseline-sim, 11-28). Xopt's defaults (k 2,
+# oscillation 0.1) did worse than no action there: the per-step phase wander turns k x the cost into phase noise. k 0.25
+# and oscillation 0.35: the dither swings the phases by up to about +-0.34 deg L1 and +-0.52 deg L2. Decay 0.98, for the
+# December trials (one goal, 32-64 steps, a fresh use_goal each, so the dither restarts each trial): over 64 steps on
+# the gate it ties no decay (+0.4 um, 90 % interval -0.3 to +1.1) with fewer episodes ending unreadable (0.12 against
+# 0.15); with no drift or wander it settles on the goal (about 4 um) where no decay stays near 19 um. For a long run()
+# schedule with goal changes set decay_rate to 1 before use_goal: by step 100 the dither is down to 13 %.
+SETTINGS = {"k": 0.25, "oscillation_size": 0.35, "decay_rate": 0.98}
 WEIGHTS = {"bunch_spacing": 1.0, "drive_sigma_z": 0.5}                 # the training reward's goal weights
 DT = 2 * np.pi / 10                     # Xopt: 2 pi / (10 x the highest dither frequency), which is 1 for two controls
 
