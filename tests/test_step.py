@@ -12,8 +12,8 @@ import h5py
 import numpy as np
 import pytest
 
-from conftest import (BEAM_STAND_IN, DRIFT_STAND_IN, MODES, V7, XTCAV, YIHENG, constant_values, daq, magnet_values,
-                      needs_daq, needs_v7, pil_crop, per_shot_values, tcav_readbacks)
+from conftest import (BEAM_STAND_IN, DRIFT_STAND_IN, MODES, SLOW_STAND_IN, V7, XTCAV, YIHENG, constant_values, daq,
+                      magnet_values, needs_daq, needs_v7, pil_crop, per_shot_values, tcav_readbacks)
 from twobunch_deploy import acquire, machine, pvs, screen, session, viz
 
 X = screen.x_positions(30.5)
@@ -364,6 +364,8 @@ def test_step(replay, tmp_path, monkeypatch):
         assert r.record["beam"][name] == {"updates": 1, "median": value, "first": value, "last": value, "zeros": 0,
                                           "nans": 0, "sentinels": 0}
     assert r.record["magnets"] == magnet_values()
+    assert r.record["slow"] == SLOW_STAND_IN                      # R16: read once before the capture
+    assert 0 < r.record["timing_s"]["read_before"] < r.record["timing_s"]["capture"]
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
     np.testing.assert_equal(json.loads(Path(r.path).read_text()), json.loads(json.dumps(r.record)))
     saved = np.load(Path(r.path).with_suffix(".npz"))

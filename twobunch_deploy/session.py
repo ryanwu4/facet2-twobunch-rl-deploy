@@ -485,17 +485,18 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     Without both polarities, an off frame or a cut the reading is invalid (its checks say which), but everything the
     frames allow is still computed and recorded. Saves data/<date>_S5/step_<HHMMSS>.json (the reading and its checks,
     counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV, each bunch-length
-    and drift PV and each beam PV over the capture (acquire.summarise), each magnet read just before it (None if
-    it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag, drop, intensity, beam
-    x RMS and band statistics) and .npz (every frame's hand crop with the same, every update, the reference and the two
-    median frames).
+    and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read just
+    before it (None if it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag,
+    drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same, every update, the
+    reference and the two median frames).
     """
     import resource
     import numpy as np
     from . import acquire, machine, pvs, screen
 
     start = time.perf_counter()
-    magnets = machine.describe(list(pvs.MAGNETS))
+    before = machine.describe([*pvs.MAGNETS, *pvs.SLOW])        # one read each, outside the capture (SLC among them)
+    read_before = time.perf_counter()
     capture = acquire.capture(seconds, drop_s)
     if not capture.frames:
         raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
@@ -540,8 +541,9 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "phases": {name: acquire.summarise(capture.updates, name) for name in [*pvs.L1, *pvs.L2]},
         "drift": {name: acquire.summarise(capture.updates, name) for name in [*pvs.BLEN, *pvs.DRIFT]},
         "beam": {name: acquire.summarise(capture.updates, name) for name in pvs.BEAM},
-        "magnets": {name: None if m is None else m["value"] for name, m in magnets.items()},
-        "timing_s": {"capture": captured - start, "reading": done - captured},
+        "magnets": {name: None if before[name] is None else before[name]["value"] for name in pvs.MAGNETS},
+        "slow": {name: None if before[name] is None else before[name]["value"] for name in pvs.SLOW},
+        "timing_s": {"capture": captured - start, "read_before": read_before - start, "reading": done - captured},
         "peak_memory_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         "per_frame": {"pulse_id": [f.pulse_id for f in capture.frames],
                       "timestamp": [f.timestamp for f in capture.frames],
@@ -730,7 +732,7 @@ _pv_log: dict | None = None     # the running PV log: its thread and stop event
 
 def start_pv_log(names: list[str] | None = None, file_s: float = 3600) -> None:
     """R16, optional (off unless started; Ryan 11-26): a background thread records every update of `names` (default
-    the L1 and L2 phase, bunch-length, beam and TCAV PVs, about 240 a second at 10 Hz) over the whole session,
+    the L1 and L2 phase, bunch-length, beam and TCAV PVs, about 440 a second at 10 Hz) over the whole session,
     between steps and during holds too, one file per `file_s` (data/<date>_V2/pvlog_<HHMMSS>.npz: each update's PV,
     pulse ID, timestamp and value). Runs beside step()'s own monitors. stop_pv_log() saves the last file and ends it."""
     import threading

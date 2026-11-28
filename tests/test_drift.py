@@ -15,7 +15,11 @@ from twobunch_deploy import acquire, machine, pvs, session
 
 
 def test_pvs():
-    assert all(name in pvs.READ for name in [*pvs.BLEN, *pvs.DRIFT, *pvs.MAGNETS, *pvs.BEAM])
+    assert all(name in pvs.READ for name in [*pvs.BLEN, *pvs.DRIFT, *pvs.MAGNETS, *pvs.BEAM, *pvs.SLOW])
+    assert set(pvs.MOVERS) <= set(pvs.SLOW)
+    # no SLC PV (named sector first, LI14:KLYS:41:PHAS) among the beam PVs monitored during captures: they can stall a
+    # beam-synchronous capture (Ryan 11-27); SLC PVs are read once before it (pvs.SLOW, pvs.MAGNETS)
+    assert not any(name.startswith("LI") for name in pvs.BEAM)
     assert [name.split(":")[1] for name in pvs.BLEN] == ["IN10", "LI11", "LI14", "LI20"]
     assert all(name.endswith(":BRAWBR") for name in pvs.BLEN)                   # read at beam rate
     assert list(pvs.MAGNETS_IN_DAQ) == list(pvs.MAGNETS)

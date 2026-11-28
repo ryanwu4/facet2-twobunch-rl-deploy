@@ -70,7 +70,8 @@ def pre_shift(entered: dict) -> dict:
     """R10, R16: the policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
     checklist, saved as the session's record (data/<date>_V2/session_<HHMMSS>.json) and printed one line per item.
     Reads once: the TCAV amplitude, each magnet against TEST_15668's value (the 04-15 state the optics draws are about),
-    2 s of camera frames for the beam rate, and the free disk under data/. `entered` is what the operator enters, saved
+    each sextupole mover's pot readback against the trained offset, 2 s of camera frames for the beam rate, and the free
+    disk under data/. `entered` is what the operator enters, saved
     as given; these keys are checked against the envelope when present: charge_nC, delay_ps, budget and step_scale
     ({"L1": .., "L2": ..}). Other keys (the TCAV calibration and its sign, the cut polarity, ops' pulse lengths, the
     feedback states) are recorded only. Nothing here refuses: the operator ticks the checklist."""
@@ -79,6 +80,7 @@ def pre_shift(entered: dict) -> dict:
     envelope = policy().manifest.get("envelope", {})
     tcav = machine.describe([pvs.TCAV_AMPLITUDE])[pvs.TCAV_AMPLITUDE]
     magnets = machine.describe(list(pvs.MAGNETS))
+    movers = machine.describe(list(pvs.MOVERS))
     steps = session.pulse_id_steps([f.pulse_id for f in machine.frames(2)])
     rate = session.PULSES_PER_SECOND / max(steps, key=steps.get) if steps else None
     session.DATA.mkdir(parents=True, exist_ok=True)
@@ -91,6 +93,11 @@ def pre_shift(entered: dict) -> dict:
                                                          if label.startswith("sextupole") else None)
         ratio = None if m is None else m["value"] / pvs.MAGNETS_IN_DAQ[name]
         rows.append((f"{label}, x TEST_15668", None if frac is None else [1 - frac, 1 + frac], ratio))
+    reach = envelope.get("mover_mm")
+    for name, m in movers.items():
+        if "pot readback" in pvs.MOVERS[name]:
+            span = None if reach is None else [-reach, reach]
+            rows.append((pvs.MOVERS[name], span, None if m is None else m["value"]))
     for key, span in (("charge_nC", "charge_nC"), ("delay_ps", "delay_ps")):
         rows.append((f"{key} (entered)", envelope.get(span), entered.get(key)))
     for key, span in (("budget", "budget_deg"), ("step_scale", "step_scale")):
@@ -104,7 +111,7 @@ def pre_shift(entered: dict) -> dict:
         flag = {True: "ok", False: "OUTSIDE", None: ""}[row["inside"]]
         print(f"{row['item']:<52} {str(row['trained']):<26} {row['value']!s:<24} {flag}")
     record = {"policy": POLICY, "envelope": envelope, "entered": entered, "table": table,
-              "tcav": tcav, "magnets": magnets, "pulse_id_steps": steps}
+              "tcav": tcav, "magnets": magnets, "movers": movers, "pulse_id_steps": steps}
     now = datetime.datetime.now()
     (_day() / f"session_{now:%H%M%S}.json").write_text(json.dumps(record, indent=1, default=str) + "\n")
     return record

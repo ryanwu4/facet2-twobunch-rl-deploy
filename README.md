@@ -26,7 +26,7 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | P1a (v2) | The policy: its numpy runner and the inputs it is given, checked against the training env; no machine access |
 | P1b (v2) | Goals, episodes and proposals (`advise.py`): shadow mode, and the cycle that applies each proposal a person approves |
 | R1–R15 (v2) | The next controller (`docs/next_controller_handshake.md`): the new policy, the budget and step setting per session, goals kept across days; holds sorted and alerted, reversed bunches held, the cut polarity |
-| R8, R16 (v2) | The closed loop (`advise.run()`, goal schedules, Ctrl-C held during writes); the pre-shift record, the beam PVs in every step record (charge, energy BPMs, injector klystrons, laser), an optional PV log, the session table |
+| R8, R16 (v2) | The closed loop (`advise.run()`, goal schedules, Ctrl-C held during writes); the pre-shift record, the beam PVs in every step record (charge, energy and sector-20 BPMs, injector RF, laser) and the slow PVs read before each capture (sextupole movers, L2 klystrons, laser settings), an optional PV log, the session table |
 
 ## Layout
 

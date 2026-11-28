@@ -434,8 +434,9 @@ def test_ctrl_c_during_a_write_waits_for_it(armed, monkeypatch):     # noqa: F81
 
 @needs_daq
 def test_pre_shift_record(replay, capsys):
-    """pre_shift() (R10, R16) on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the beam rate from the
-    frames, entered values checked against the envelope where it has a range and recorded as given."""
+    """pre_shift() (R10, R16) on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the movers' pot
+    readbacks against the trained offset, the beam rate from the frames, entered values checked against the envelope
+    where it has a range and recorded as given."""
     replay("roi")
     time.sleep(1.5)                                 # the replay's frames are streaming
     entered = {"charge_nC": 2.5, "delay_ps": 8.5, "budget": {"L1": 1.0, "L2": 1.5},
@@ -447,5 +448,11 @@ def test_pre_shift_record(replay, capsys):
     assert rows["Q5FF, x TEST_15668"]["value"] == pytest.approx(1.0) and rows["Q5FF, x TEST_15668"]["inside"]
     assert rows["sextupole S1EL, x TEST_15668"]["trained"] == pytest.approx([0.65, 1.35], abs=1e-4)
     assert rows["beam rate, Hz (capture 15 s at 10 Hz, 30 s at 5 Hz)"]["value"] == 10
+    movers = [r for r in record["table"] if "mover" in r["item"]]   # the four movers' x and y pot readbacks
+    assert len(movers) == 8 and all(r["trained"] == [-0.75, 0.75] for r in movers)
+    assert rows["S1EL (2145) mover x pot readback, mm"]["value"] == pytest.approx(0.1)
+    assert rows["S1EL (2145) mover x pot readback, mm"]["inside"] is True
+    assert rows["S2ER (2335) mover x pot readback, mm"]["value"] == pytest.approx(0.9)
+    assert rows["S2ER (2335) mover x pot readback, mm"]["inside"] is False
     [saved] = advise._day().glob("session_*.json")
     assert json.loads(saved.read_text())["entered"] == entered and "OUTSIDE" in capsys.readouterr().out
