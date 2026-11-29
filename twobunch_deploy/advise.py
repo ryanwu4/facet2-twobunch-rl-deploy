@@ -9,6 +9,7 @@ A session (v2 plan, 11-06):
   actuate.arm("name"), actuate.move_l1() / move_l2()   detune, inside the budget
   use_goal("A")                 an episode on the latest reading, with no history, as training's reset
   use_goal("A", controller="es")   the same with extremum seeking proposing in the policy's place (es.py, R17)
+  use_goal("A", controller="none") the same proposing no move: a run() of it records the drift alone (R17's trials)
   remove_goal("A")              a goal that no longer applies
   cycle(background, streak)     step(), propose(), and when armed a y/N prompt: y applies, anything else declines
   run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop
@@ -178,7 +179,9 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     episode ends first. Returns the episode log's first line.
 
     controller="es": extremum seeking proposes instead (R17, es.py), in the session's budget box with es.SETTINGS,
-    which the log's first line records; the rest (goals, clips, holds, decisions, logs, run()) is the same."""
+    which the log's first line records; the rest (goals, clips, holds, decisions, logs, run()) is the same.
+    controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
+    trial of the December comparison, run and logged as the other two (Ryan 11-28)."""
     global _episode, _proposal
     goals = _goals()
     if name not in goals:
@@ -187,8 +190,8 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     latest = _latest()
     if latest["values"] is None:
         raise RuntimeError("the latest reading is invalid: an episode starts on a valid one")
-    if controller not in ("mbrl", "es"):
-        raise ValueError(f"controller {controller!r}: 'mbrl' or 'es'")
+    if controller not in ("mbrl", "es", "none"):
+        raise ValueError(f"controller {controller!r}: 'mbrl', 'es' or 'none'")
     end_episode()
     now = datetime.datetime.now()
     _, net, budget, scale = _limits()
@@ -207,14 +210,23 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
 def _proposer(kind: str, goal: dict, values: dict, net, budget, scale) -> tuple:
     """The episode's proposer and its inputs: the MBRL policy (controller.py) or extremum seeking (es.py) in the
     session's budget box from its net move."""
-    if kind == "mbrl":
-        return policy(), controller.Episode(policy(), goal, values, scale)
+    if kind in ("mbrl", "none"):
+        return policy() if kind == "mbrl" else _NoAction(), controller.Episode(policy(), goal, values, scale)
     chosen = es.Policy(policy().manifest, budget)
     return chosen, es.Episode(chosen, goal, values, scale, net)
 
 
+class _NoAction:
+    """controller="none": proposes no move on every reading."""
+
+    def act(self, inputs: np.ndarray) -> np.ndarray:
+        return np.zeros(len(pvs.WRITE))
+
+
 def _proposer_record(chosen) -> dict:
     """For the episode log's first line: the policy and its files' sha256, or ES's settings, weights and box."""
+    if isinstance(chosen, _NoAction):
+        return {}
     if isinstance(chosen, es.Policy):
         return {"es": {k: chosen.manifest[k] for k in ("settings", "weights", "budget")}}
     files = [controller.POLICIES / POLICY / f for f in ("policy.json", "weights.npz")]

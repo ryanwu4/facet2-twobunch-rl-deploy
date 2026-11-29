@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from conftest import needs_daq
-from test_actuate import armed, fresh  # noqa: F401 (fixtures)
+from test_actuate import armed, fresh, lines  # noqa: F401 (fixtures)
 from test_advise import clean, fake, start  # noqa: F401 (clean: autouse)
 from twobunch_deploy import actuate, advise, controller, es
 
@@ -96,3 +96,20 @@ def test_closed_loop_through_advise(armed, monkeypatch):     # noqa: F811
     advise.step(None, 1100.0)
     with pytest.raises(RuntimeError, match="ES moves in the box"):
         advise.propose()
+
+
+@needs_daq
+def test_no_action_through_advise(armed, monkeypatch):     # noqa: F811
+    """use_goal(controller="none") and run(): every proposal is no move, applied without a write; logged as the
+    others, so the December no-action trial runs and records like the two controllers' trials."""
+    _, ledger, _ = armed
+    start(monkeypatch, *[fake(170.0) for _ in range(3)])
+    first = advise.use_goal("A", controller="none")
+    assert first["controller"] == "none" and "policy" not in first and "es" not in first
+    assert advise.run(None, 1100.0, schedule=[("A", 3)]) == "the end of the schedule"
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    assert [p["change"] for p in log if "made" in p] == [[0.0, 0.0]] * 3
+    assert [(d["decision"], d["applied"]) for d in log if "applied" in d] == [("applied (unattended)", [0.0, 0.0])] * 3
+    assert lines(ledger)[1:] == []                              # nothing written
+    with pytest.raises(ValueError, match="'mbrl', 'es' or 'none'"):
+        advise.use_goal("A", controller="pid")
