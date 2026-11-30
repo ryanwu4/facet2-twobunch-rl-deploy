@@ -79,7 +79,8 @@ def table(day: Path) -> list[dict]:
         decided = {e["proposal"]: e for e in entries if "applied" in e}
         goal, record = entries[0]["goal"], entries[0]["goal_record"]
         for e in entries:
-            row = {"time": e["time"], "episode": log.name, "goal": goal}
+            row = {"time": e["time"], "episode": log.name, "controller": entries[0].get("controller", "mbrl"),
+                   "goal": goal}
             if "goal_record" in e:
                 goal, record = e.get("goal_change", goal), e["goal_record"]
                 row.update(event="goal" if "goal_change" not in e else "goal change", goal=goal)

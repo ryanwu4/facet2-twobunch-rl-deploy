@@ -8,6 +8,8 @@ A session (v2 plan, 11-06):
   record_goal("A")              the mean of the last GOAL_READINGS valid readings, with no write between them
   actuate.arm("name"), actuate.move_l1() / move_l2()   detune, inside the budget
   use_goal("A")                 an episode on the latest reading, with no history, as training's reset
+  use_goal("A", controller="es")   the same with extremum seeking proposing in the policy's place (es.py, R17)
+  use_goal("A", controller="none") the same proposing no move: a run() of it records the drift alone (R17's trials)
   remove_goal("A")              a goal that no longer applies
   cycle(background, streak)     step(), propose(), and when armed a y/N prompt: y applies, anything else declines
   run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop
@@ -34,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import actuate, controller, machine, pvs, session
+from . import actuate, controller, es, machine, pvs, session
 
 POLICY = "nf_screen_full_s0"
 GOAL_READINGS = 3       # record_goal() averages this many valid readings
@@ -170,11 +172,16 @@ def remove_goal(name: str) -> None:
     _save_goals(goals)
 
 
-def use_goal(name: str) -> dict:
+def use_goal(name: str, controller: str = "mbrl") -> dict:
     """Start an episode on goal `name` (from the goal store) from the latest reading, which must be valid and taken
     with no write since: the policy's inputs with no history, as training's reset. Prints when the goal was recorded:
     whether an old goal still applies is the operator's call. Manual moves are refused until end_episode(); a running
-    episode ends first. Returns the episode log's first line."""
+    episode ends first. Returns the episode log's first line.
+
+    controller="es": extremum seeking proposes instead (R17, es.py), in the session's budget box with es.SETTINGS,
+    which the log's first line records; the rest (goals, clips, holds, decisions, logs, run()) is the same.
+    controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
+    trial of the December comparison, run and logged as the other two (Ryan 11-28)."""
     global _episode, _proposal
     goals = _goals()
     if name not in goals:
@@ -183,20 +190,47 @@ def use_goal(name: str) -> dict:
     latest = _latest()
     if latest["values"] is None:
         raise RuntimeError("the latest reading is invalid: an episode starts on a valid one")
+    if controller not in ("mbrl", "es", "none"):
+        raise ValueError(f"controller {controller!r}: 'mbrl', 'es' or 'none'")
     end_episode()
     now = datetime.datetime.now()
-    scale = _limits()[3]
-    _episode = {"name": name, "goal": goal, "inputs": controller.Episode(policy(), goal, latest["values"], scale),
+    _, net, budget, scale = _limits()
+    chosen, inputs = _proposer(controller, goal, latest["values"], net, budget, scale)
+    _episode = {"name": name, "goal": goal, "controller": controller, "policy": chosen, "inputs": inputs,
                 "reading": latest, "proposed": False, "outcome": None, "n": 0, "beam_holds": 0,
                 "log": _day() / f"episode_{now:%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
     _proposal = None
     actuate.episode = name
     print(f"goal {name}, recorded {goal['time']}: spacing {1e6 * goal['bunch_spacing']:.1f} um, "
           f"drive sigma_z {1e6 * goal['drive_sigma_z']:.1f} um")
+    return _log({"goal": name, "goal_record": goal, "step_scale": scale, "controller": controller,
+                 **_proposer_record(chosen), "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
+
+
+def _proposer(kind: str, goal: dict, values: dict, net, budget, scale) -> tuple:
+    """The episode's proposer and its inputs: the MBRL policy (controller.py) or extremum seeking (es.py) in the
+    session's budget box from its net move."""
+    if kind in ("mbrl", "none"):
+        return policy() if kind == "mbrl" else _NoAction(), controller.Episode(policy(), goal, values, scale)
+    chosen = es.Policy(policy().manifest, budget)
+    return chosen, es.Episode(chosen, goal, values, scale, net)
+
+
+class _NoAction:
+    """controller="none": proposes no move on every reading."""
+
+    def act(self, inputs: np.ndarray) -> np.ndarray:
+        return np.zeros(len(pvs.WRITE))
+
+
+def _proposer_record(chosen) -> dict:
+    """For the episode log's first line: the policy and its files' sha256, or ES's settings, weights and box."""
+    if isinstance(chosen, _NoAction):
+        return {}
+    if isinstance(chosen, es.Policy):
+        return {"es": {k: chosen.manifest[k] for k in ("settings", "weights", "budget")}}
     files = [controller.POLICIES / POLICY / f for f in ("policy.json", "weights.npz")]
-    return _log({"goal": name, "goal_record": goal, "step_scale": scale, "policy": POLICY,
-                 "policy_sha256": hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest(),
-                 "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
+    return {"policy": POLICY, "policy_sha256": hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()}
 
 
 def end_episode() -> None:
@@ -245,8 +279,12 @@ def propose() -> dict | None:
     if armed and not np.allclose(scale or [1.0, 1.0], e["inputs"].step_scale):
         raise RuntimeError(f"the episode runs at step setting {e['inputs'].step_scale.tolist()}, the session is "
                            f"armed at {scale or [1.0, 1.0]}: use_goal() again")
+    if armed and e["controller"] == "es" and not (np.allclose(e["policy"].budget, budget)
+                                                  and np.allclose(e["inputs"].net, net, atol=1e-6)):
+        raise RuntimeError(f"ES moves in the box +-{e['policy'].budget.tolist()} from net {e['inputs'].net.tolist()}; "
+                           f"the session is armed at +-{budget.tolist()} with net {net.tolist()}: use_goal() again")
     inputs = e["inputs"].inputs()
-    action = policy().act(inputs)
+    action = e["policy"].act(inputs)
     step = e["inputs"].step
     change = controller.clip(action, step, net, budget)
     e["n"], e["proposed"] = e["n"] + 1, True
@@ -358,7 +396,8 @@ def state() -> dict:
     """The running episode: goal, step, proposals made, the latest proposal's decision."""
     if _episode is None:
         return {"episode": None}
-    return {"episode": _episode["name"], "log": str(_episode["log"]), "step": _episode["inputs"].steps,
+    return {"episode": _episode["name"], "controller": _episode["controller"], "log": str(_episode["log"]),
+            "step": _episode["inputs"].steps,
             "proposals": _episode["n"], "beam_holds": _episode["beam_holds"], "latest": None if _proposal is None else
             {k: _proposal[k] for k in ("proposal", "change", "decision")}}
 
