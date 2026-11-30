@@ -100,6 +100,95 @@ DRIFT = {
     "LI14:KLYS:51:AMPL": "LI14 klystron 5 amplitude readback",
 }
 
+# Beam PVs (R16, Ryan 11-27), monitored during each step's capture beside the drift monitors: the charge (the
+# BC11 loss grows with the L1 chirp), the energy at the three dispersive points (whether the energy feedbacks held),
+# the injector RF (taken as fixed by the policy) and the laser. Names checked on srv01 at 10 Hz beam on 11-27
+# (to_srv01/v2_pv_check.py, data/srv01/pv_check_v2): the BR names update every shot with its pulse ID; the toroids'
+# TMIT and TMIT_PC names only at 2 Hz without one, and TORO:LI20:3255 read 0. The injector RF by station: 10-4 is L0B;
+# 10-3 is the gun by the phase signal Zack named (ACCL:LI10:31:PHASE_W0CH6), L0A in the 2024 ardml notebook. The
+# cavity probes are the RF the beam sees: in the E300 and E331 runs they held to 0.02 deg while the klystron readbacks
+# above them moved by degrees (the feedbacks; xtcav-gpsr-tuning stageG_log.md). Each station's other probe channel
+# (10-3 W0C0, 10-8 W0C6) read an amplitude near 0 on 11-27 and is left out. Added after a second check (Ryan 11-27,
+# to_srv01/v2_pv_check_2.py): the probes, 10-8's klystron, the amplitudes per shot (in place of AMPL, about 1 Hz), the
+# sector-20 orbit near the XTCAV and the screen, and the toroids after BC20 and at the IP (on 11-27 the IP's read
+# 0.64 nC against 1.65 at 2040). Only EPICS PVs: SLC PVs (through mcc-dmz) can stall a beam-synchronous capture (Ryan).
+BEAM = {
+    "TORO:IN10:591:TMITBR": "injector toroid, electrons",
+    "TORO:LI11:360:TMITBR": "toroid after BC11, electrons",
+    "TORO:LI20:2040:TMITBR": "sector 20 toroid, electrons",
+    "TORO:LI20:2452:TMITBR": "toroid after BC20, electrons",
+    "TORO:LI20:3163:TMITBR": "toroid at the IP, electrons",
+    "BPMS:LI11:333:XBR": "BC11 energy BPM x, mm",
+    "BPMS:LI14:801:XBR": "BC14 energy BPM x, mm",
+    "BPMS:LI20:2445:XBR": "BC20 energy BPM (M11E, design dispersion 120 mm) x, mm",
+    **{f"BPMS:LI20:{bpm}:{axis}BR": f"sector 20 BPM {bpm} {axis.lower()}, mm" for bpm in (3156, 3218, 3265, 3315)
+       for axis in ("X", "Y")},
+    "ACCL:LI10:31:W0C6:FAST_PACTBR": "injector station 10-3 cavity probe phase, deg",
+    "ACCL:LI10:31:W0C6:FAST_AACTBR": "injector station 10-3 cavity probe amplitude",
+    "ACCL:LI10:41:W0C0:FAST_PACTBR": "L0B (10-4) cavity probe phase, deg",
+    "ACCL:LI10:41:W0C0:FAST_AACTBR": "L0B (10-4) cavity probe amplitude",
+    "ACCL:LI10:81:W0C0:FAST_PACTBR": "injector station 10-8 cavity probe phase, deg",
+    "ACCL:LI10:81:W0C0:FAST_AACTBR": "injector station 10-8 cavity probe amplitude",
+    "KLYS:LI10:31:FB:FAST_PACTBR": "injector klystron 10-3 phase readback, deg",
+    "KLYS:LI10:31:FB:FAST_AACTBR": "injector klystron 10-3 amplitude readback",
+    "KLYS:LI10:31:PDES": "injector klystron 10-3 phase setpoint, deg",
+    "KLYS:LI10:41:FB:FAST_PACTBR": "L0B klystron (10-4) phase readback, deg",
+    "KLYS:LI10:41:FB:FAST_AACTBR": "L0B klystron (10-4) amplitude readback",
+    "KLYS:LI10:41:PDES": "L0B klystron (10-4) phase setpoint, deg",
+    "KLYS:LI10:81:FB:FAST_PACTBR": "injector klystron 10-8 phase readback, deg",
+    "KLYS:LI10:81:FB:FAST_AACTBR": "injector klystron 10-8 amplitude readback",
+    "LASR:LT10:930:PWR": "UV laser power, uJ",
+    "PMTR:HT10:950:PWR": "laser heater power meter, mJ",
+}
+
+# The BC20 sextupole movers (R10, R16; Ryan 11-27): each mover's x and y setpoint, which Zack's F2_sextupoles GUI
+# writes, and its potentiometer readback, which tracked the setpoint to 0.04 mm on 11-27 (the LVDT readbacks, AO5x2
+# and AO5x7, sat up to 0.6 mm from it). Soft PVs on facet-daemon1, mm; their records' DESC name each magnet by its
+# supply.
+MOVERS = {
+    "SIOC:SYS1:ML00:AO551": "S1EL (2145) mover x setpoint, mm",
+    "SIOC:SYS1:ML00:AO553": "S1EL (2145) mover x pot readback, mm",
+    "SIOC:SYS1:ML00:AO556": "S1EL (2145) mover y setpoint, mm",
+    "SIOC:SYS1:ML00:AO558": "S1EL (2145) mover y pot readback, mm",
+    "SIOC:SYS1:ML00:AO501": "S2EL (2165) mover x setpoint, mm",
+    "SIOC:SYS1:ML00:AO503": "S2EL (2165) mover x pot readback, mm",
+    "SIOC:SYS1:ML00:AO506": "S2EL (2165) mover y setpoint, mm",
+    "SIOC:SYS1:ML00:AO508": "S2EL (2165) mover y pot readback, mm",
+    "SIOC:SYS1:ML00:AO516": "S2ER (2335) mover x setpoint, mm",
+    "SIOC:SYS1:ML00:AO518": "S2ER (2335) mover x pot readback, mm",
+    "SIOC:SYS1:ML00:AO521": "S2ER (2335) mover y setpoint, mm",
+    "SIOC:SYS1:ML00:AO523": "S2ER (2335) mover y pot readback, mm",
+    "SIOC:SYS1:ML00:AO566": "S1ER (2365) mover x setpoint, mm",
+    "SIOC:SYS1:ML00:AO568": "S1ER (2365) mover x pot readback, mm",
+    "SIOC:SYS1:ML00:AO571": "S1ER (2365) mover y setpoint, mm",
+    "SIOC:SYS1:ML00:AO573": "S1ER (2365) mover y pot readback, mm",
+}
+
+# Slow PVs (R16, Ryan 11-27), read once before each step's capture with the magnets, not monitored during it: the
+# movers; the L2 klystrons' amplitude and phase readbacks (SLC, the stations of E331's nonBSA_List_LINAC_L2KLYS but
+# LI14 4 and 5, which are drift PVs; a tripped or swapped klystron changes L2's gain and chirp, and on 11-27 12-7 read
+# -800 / -10000; LI12:KLYS:61:AMPL didn't answer); the laser's settings; the RF gun's cooling water; BC20's jaw
+# collimator. A PV that doesn't answer is recorded as None.
+L2_STATIONS = ([("LI11", s) for s in range(4, 9)] + [("LI12", s) for s in range(1, 9)]
+               + [("LI13", s) for s in range(1, 9)] + [("LI14", s) for s in (1, 2, 3, 6)])
+SLOW = {
+    **MOVERS,
+    **{f"{sector}:KLYS:{s}1:{q}": f"{sector} klystron {s} {what}" for sector, s in L2_STATIONS
+       for q, what in (("AMPL", "amplitude readback"), ("PHAS", "phase readback, deg"))
+       if f"{sector}:KLYS:{s}1:{q}" != "LI12:KLYS:61:AMPL"},
+    "WPLT:LT10:150:WP_ANGLE": "UV laser waveplate, deg",
+    "IRIS:LT10:330:MOTR_ANGLE": "UV laser iris, deg",
+    "WPLT:HT10:150:WPA_ANGLE": "laser heater waveplate A, deg",
+    "WPLT:HT10:100:WPB_ANGLE": "laser heater waveplate B, deg",
+    "WPLT:HT10:950:VHC_ANGLE": "laser heater VHC waveplate, deg",
+    "LHDL:HT10:310:LHDL_MOTR": "laser heater delay line, mm",
+    "WATR:IN10:1:RFG_CHW_TMP": "RF gun chilled water out, deg F",
+    "WATR:IN10:1:RFG_HX_TMP": "RF gun heat exchanger out, deg F",
+    "WATR:IN10:1:RFG_SUP_TMP": "RF gun water supply, deg F",
+    "COLL:LI20:2085:GETGAP": "BC20 jaw collimator gap, mm",
+    "COLL:LI20:2085:GETCENTER": "BC20 jaw collimator centre, mm",
+}
+
 # Magnets (S8), read once at the start of each step and by optics_test(): supply readbacks (BACT), under the DAQ's
 # names (nonBSA_List_S20Magnets, nonBSA_List_S19).
 # - The final-focus and spectrometer quads (kG), named as in F2_live_model's unaliased-elements.csv. The DAQ values
@@ -182,4 +271,5 @@ READ: dict[str, str] = {
     **{name: f"{what} (S6)" for name, what in L1.items()},
     **{name: f"{what} (S7)" for name, what in L2.items()},
     **{name: f"{what} (S8)" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
+    **{name: f"{what} (R16)" for name, what in {**BEAM, **SLOW}.items()},
 }

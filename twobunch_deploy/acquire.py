@@ -25,10 +25,10 @@ AMPLITUDE_TOL = 0.25    # MV: + and - frames are within this of that first mean
 PHASE_TOL = 1.0         # deg: + frames are within this of +90, - frames of -90
 OFF_DIP = 0.5           # MV: off frames are more than this below the mean amplitude of the + and - frames
 NEITHER_RUN = 5         # frames: a run of at least this many frames tagged neither ends a polarity window (dropped)
-# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs (S6, S7) and the bunch-length and
-# drift PVs (S8)
 SENTINEL = -10000.0     # an SCP readback's "no reading" (the LI12-14 subbooster and LI14 klystron PHAS, 11-05)
-MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT]
+# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs (S6, S7), the bunch-length and
+# drift PVs (S8) and the beam PVs (R16)
+MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM]
 
 
 class Capture(NamedTuple):
