@@ -91,7 +91,8 @@ OPS = {"preq_feedback": "on/off: the BC11 bunch-length feedback writing PREQ",
        "move_l2": "deg: someone turns the L2 multiknob",
        "movers": "'2026-11-27' (two outside the trained +-0.75 mm) or 'inside'",
        "drift": f"one of {list(model.DRIFT)}",
-       "l1_jump": "deg: the beam's L1 phase jumps", "l2_jump": "deg: the beam's L2 phase jumps"}
+       "l1_jump": "deg: the beam's L1 phase jumps", "l2_jump": "deg: the beam's L2 phase jumps",
+       "recentre": "True: ops retune the beam back to where the sim started (drift, wander and jumps to 0)"}
 
 
 def stamp(t: float, pulse_id: int | None = None) -> tuple[int, int]:
@@ -529,6 +530,9 @@ class Machine:
             self.beam.jump(l1=float(value))
         elif what == "l2_jump":
             self.beam.jump(l2=float(value))
+        elif what == "recentre":
+            for x in (self.beam.drift, self.beam.wander, self.beam.jumps):
+                x[:] = 0.0
         return self.status()
 
     def _camera_roi(self, settings: dict):

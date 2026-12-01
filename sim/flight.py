@@ -120,12 +120,13 @@ def console() -> None:
           "Sim controls: import sim.flight as sim; sim.help()")
 
 
-def ready() -> dict:
+def ready(recentre: bool = False) -> dict:
     """Back to how ops hand the machine over: no faults, feedbacks off, the TCAV toggling, beam on at 10 Hz, the
-    camera's ROI as live. Drift, machine state and what was written stay."""
+    camera's ROI as live; with `recentre`, the beam retuned to where the sim started (the drift so far undone).
+    The machine state and what was written stay."""
     clear()
     for what, value in (("preq_feedback", "off"), ("l2_feedback", "off"), ("tcav", "toggling"), ("beam", "on"),
-                        ("rate", 10), ("camera_roi", "live")):
+                        ("rate", 10), ("camera_roi", "live")) + ((("recentre", True),) if recentre else ()):
         ops(what, value)
     return status()
 
