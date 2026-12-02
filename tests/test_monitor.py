@@ -94,6 +94,20 @@ def test_running_trial_and_status(monkeypatch, tmp_path):
     assert "running: return es on A, proposal 1 of 32, 0 holds in a row" in line
 
 
+def test_live_goes_on_past_a_failed_view(monkeypatch, capsys):
+    """A view that fails in live() (a file caught mid-write, say) is noted and the others still draw; the next refresh
+    tries it again."""
+    def caught_mid_write():
+        raise EOFError("No data left in file")
+    monkeypatch.setattr(monitor, "latest_step", caught_mid_write)
+    shown = []
+    monkeypatch.setattr("IPython.display.display", lambda fig: shown.append(fig))
+    monitor.live(every_s=0, iterations=2, save=False)
+    out = capsys.readouterr().out
+    assert out.count("the newest step: EOFError: No data left in file (retried at the next refresh)") == 2
+    assert len(shown) == 2 and "no trial running" in out
+
+
 @needs_daq
 def test_latest_step_and_health(replay, monkeypatch):
     """A real step on the soft IOC: the newest step's figure is viz.step's, from its record and .npz; health() draws
@@ -104,4 +118,10 @@ def test_latest_step_and_health(replay, monkeypatch):
     session.step(background, 1100.0, seconds=19, drop_s=2.0)
     fig = monitor.latest_step()
     assert fig is not None and "step_" in fig._suptitle.get_text()
+    newest = sorted(session.DATA.glob("*_S5/step_*.json"))[-1]
+    saving = newest.with_name("step_235959.json")            # a later step still being saved: its .npz still empty
+    saving.write_text(newest.read_text())
+    saving.with_suffix(".npz").write_bytes(b"")
+    assert newest.name in monitor.latest_step()._suptitle.get_text()
+    assert "being saved" not in monitor.status()
     assert len(monitor.health().axes) >= 5

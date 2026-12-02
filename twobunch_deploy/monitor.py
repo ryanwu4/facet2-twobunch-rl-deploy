@@ -88,12 +88,13 @@ def _local(path: str) -> Path:
 
 
 def _step(path: str) -> dict | None:
-    """A step record (cached), or None if it isn't there."""
+    """A step record (cached), or None if it isn't there or is still being written."""
     p = _local(path)
     if p not in _steps:
-        if not p.exists():
+        try:
+            _steps[p] = json.loads(p.read_text())
+        except (OSError, json.JSONDecodeError):
             return None
-        _steps[p] = json.loads(p.read_text())
     return _steps[p]
 
 
@@ -155,7 +156,8 @@ def trials(since=None, kinds=None, controller=None, goal=None) -> list[dict]:
                 if t < start or not log.exists():
                     continue
                 out.append({"kind": line["trial"], "time": t, "block": line.get("block"), "detune": line.get("detune"),
-                            "order": line.get("order"), "stop": line["stop"], "minutes": line.get("minutes"), "episode_log": str(log),
+                            "order": line.get("order"), "stop": line["stop"], "minutes": line.get("minutes"),
+                            "episode_log": str(log),
                             "running": False, **_episode(log), "controller": line["controller"],
                             "goal": line["goal"]})
     out.sort(key=lambda t: t["time"])
@@ -324,10 +326,11 @@ def blocks(trial_list: list[dict] | None = None, since=None):
     for c in present:
         if c == "mbrl":
             continue
-        diffs = [score(g[c])["mean_um"] - score(g["mbrl"])["mean_um"] for g in groups.values() if c in g and "mbrl" in g]
+        diffs = [score(g[c])["mean_um"] - score(g["mbrl"])["mean_um"] for g in groups.values()
+                 if c in g and "mbrl" in g]
         if diffs:
-            notes.append(f"{c} - mbrl: median {np.median(diffs):+.1f} um, mbrl better in {sum(d > 0 for d in diffs)} of "
-                         f"{len(diffs)}")
+            notes.append(f"{c} - mbrl: median {np.median(diffs):+.1f} um, mbrl better in "
+                         f"{sum(d > 0 for d in diffs)} of {len(diffs)}")
     ax.set_xticks(range(len(present)), present)
     ax.set_ylabel("mean spacing error over the trial (um)")
     ax.set_title(f"{len(groups)} blocks; shaded: the deploy simulation's range for 32-proposal trials\n" +
@@ -450,21 +453,25 @@ def health(since=None, hours: float | None = None):
 
 
 def latest_step():
-    """The newest step's figure (viz.step, as r.show() draws it), from its record and .npz; None if there is none."""
+    """The newest step's figure (viz.step, as r.show() draws it), from its record and .npz; None if there is none. A
+    step still being saved (its record first, then the .npz of all its frames, a few seconds) is passed over for the
+    one before it."""
     from . import viz
 
-    files = _step_files(_since("all"))
-    if not files:
-        return None
-    t, path = files[-1]
-    record = json.loads(path.read_text())
-    with np.load(path.with_suffix(".npz")) as saved:
-        medians = {s: saved[f"median_{s}"] for s in "+-" if f"median_{s}" in saved}
-        updates = [machine.Update(str(n), int(i), float(ts), float(v)) for n, i, ts, v in
-                   zip(saved["update_name"], saved["update_pulse_id"], saved["update_timestamp"], saved["update_value"])]
-    fig = viz.step(record, medians, updates)
-    fig.suptitle(f"{path.name}, {t:%H:%M:%S}: {'valid' if record.get('valid') else 'invalid'}", fontsize=9)
-    return fig
+    for t, path in reversed(_step_files(_since("all"))[-3:]):
+        try:
+            record = json.loads(path.read_text())
+            with np.load(path.with_suffix(".npz")) as saved:
+                medians = {s: saved[f"median_{s}"] for s in "+-" if f"median_{s}" in saved}
+                updates = [machine.Update(str(n), int(i), float(ts), float(v)) for n, i, ts, v in
+                           zip(saved["update_name"], saved["update_pulse_id"], saved["update_timestamp"],
+                               saved["update_value"])]
+        except Exception:               # not all there yet: empty or partly written (EOFError, BadZipFile, ...)
+            continue
+        fig = viz.step(record, medians, updates)
+        fig.suptitle(f"{path.name}, {t:%H:%M:%S}: {'valid' if record.get('valid') else 'invalid'}", fontsize=9)
+        return fig
+    return None
 
 
 # --- status and the live view -----------------------------------------------------------------------------------
@@ -474,8 +481,11 @@ def status() -> str:
     running and how far it is, holds in a row, and how long ago the last step was saved."""
     parts = []
     lock = session.DATA / "armed.lock"
-    if lock.exists():
-        held = json.loads(lock.read_text())
+    try:
+        held = json.loads(lock.read_text()) if lock.exists() else None
+    except (OSError, json.JSONDecodeError):            # being written or removed just now
+        held = None
+    if held:
         parts.append(f"armed by {held['name']} since {held['time'][11:16]}")
         ledger = _local(held["ledger"])
         if ledger.exists():
@@ -507,7 +517,9 @@ def status() -> str:
     files = _step_files(_since("all"))
     if files:
         ago = time.time() - files[-1][1].stat().st_mtime
-        parts.append(f"last step {ago:.0f} s ago ({'valid' if _step(str(files[-1][1])).get('valid') else 'invalid'})")
+        last = _step(str(files[-1][1]))
+        state = "being saved" if last is None else "valid" if last.get("valid") else "invalid"
+        parts.append(f"last step {ago:.0f} s ago ({state})")
     line = " | ".join(parts)
     print(line)
     return line
@@ -563,14 +575,17 @@ def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save
         while iterations is None or n < iterations:
             n += 1
             clear_output(wait=True)
-            status()
-            for draw in (latest_step, lambda: convergence(show=show)):
-                fig = draw()
-                if fig is not None:
-                    display(fig)
-                    plt.close(fig)
-            if save:
-                save_finished()
+            for name, draw in (("status", status), ("the newest step", latest_step),
+                               ("convergence", lambda: convergence(show=show)),
+                               *((("saving", save_finished),) if save else ())):
+                try:                    # a file caught mid-write, say: note it and go on; the next refresh retries
+                    out = draw()
+                except Exception as err:
+                    print(f"{name}: {type(err).__name__}: {err} (retried at the next refresh)")
+                    continue
+                if hasattr(out, "savefig"):
+                    display(out)
+                    plt.close(out)
             if iterations is None or n < iterations:
                 time.sleep(every_s)
     except KeyboardInterrupt:
