@@ -6,7 +6,7 @@ starts and then parks on the best point it read (Ryan 12-01), for the return-to-
 The search is Xopt 2.7's NelderMeadGenerator, which is scipy's Nelder-Mead (adaptive coefficients, for two controls
 the standard reflection 1, expansion 2, contraction 0.5 and shrink 0.5) with each point clipped to the bounds; written
 here as a coroutine, one point per proposal:
-- the point: each control's net move divided by the session's budget, as for ES, so the bounds [-1, 1] are the box
+- the point: each control's net move divided by the session's budget, so the bounds [-1, 1] are the box
   the runner clips to;
 - the first simplex: the episode's start and that start moved by one policy step (the session's step) in each control
   in turn, towards +1 unless that leaves the box (Ryan 12-01); the start's reading is its first point's cost;

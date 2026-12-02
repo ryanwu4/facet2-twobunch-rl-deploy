@@ -40,7 +40,7 @@ SENS_ROWS = 2       # rows: the cut-sensitivity offsets move the cut by this muc
 ROW_SIGNAL = 0.005  # a row of the off reference is fitted if it holds more than this fraction of its intensity
 
 # The step reading (online/features.py's step_cut and step_features, with xtcav_online_replay.py's settings)
-MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy was trained on 30)
+MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy's training drew 15-35)
 SPACING_FLOOR = 60e-6           # m: a valid reading's |spacing| is above this
 EDGE_MAX = 0.01                 # a valid reading's edge fraction is below this
 MIN_INTENSITY = 1e5             # counts: a valid reading's kept frames of each polarity have a median summed
