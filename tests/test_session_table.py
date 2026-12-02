@@ -21,6 +21,8 @@ def test_local_paths_and_step_fields(tmp_path):
     """A host path maps under the copied-back data folder; a step record gives its reading, frames and PV medians."""
     host = "/home/fphysics/rwu4/facet2-twobunch-rl-deploy/data/2026-12-03_S5/step_101500.json"
     assert session_table.local(host, tmp_path) == tmp_path / "2026-12-03_S5" / "step_101500.json"
+    shared = "/u1/facet/physics/data/twobunch_rl/2026-12-03_S5/step_101500.json"       # TWOBUNCH_DATA (12-01)
+    assert session_table.local(shared, tmp_path) == tmp_path / "2026-12-03_S5" / "step_101500.json"
     path = session_table.local(host, tmp_path)
     path.parent.mkdir()
     path.write_text(json.dumps({"valid": True, "cut_polarity": "-", "streak_um_per_deg": -1035.0,

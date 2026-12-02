@@ -27,9 +27,9 @@ CONTROLS = ("L1", "L2")
 
 
 def local(path: str, data: Path) -> Path:
-    """A path recorded on the host (.../data/<day>/<file>), under the copied-back data directory `data`."""
-    parts = Path(path).parts
-    return data.joinpath(*parts[len(parts) - 1 - parts[::-1].index("data") + 1:]) if "data" in parts else Path(path)
+    """A path recorded on the host (<records directory>/<day>/<file>: the repo's data/ before 12-01, TWOBUNCH_DATA
+    since), under the copied-back data directory `data`, which holds the day folders."""
+    return data.joinpath(*Path(path).parts[-2:])
 
 
 def step_fields(path: Path) -> dict:
