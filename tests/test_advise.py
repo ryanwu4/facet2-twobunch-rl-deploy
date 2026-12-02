@@ -75,6 +75,16 @@ def test_goal_is_the_mean_of_three_valid_readings(monkeypatch):
     assert json.loads((session.DATA / "goals.json").read_text()) == {"A": goal}
 
 
+def test_only_the_latest_reading_keeps_its_frames(monkeypatch):
+    """A step drops the median frames and PV updates of the reading before it (12-02: about 3 MB a step); the latest
+    keeps them for show(), and every reading keeps its record and values."""
+    feed(monkeypatch, *[fake()._replace(medians={"+": 1}, updates=[2]) for _ in range(3)])
+    for _ in range(3):
+        advise.step(None, 1100.0)
+    assert [(r["reading"].medians, r["reading"].updates) for r in advise._readings] == [({}, [])] * 2 + [({"+": 1}, [2])]
+    assert all(r["values"] is not None and r["reading"].record["valid"] for r in advise._readings)
+
+
 def test_goals_kept_until_removed_or_replaced(monkeypatch, tmp_path):
     """The goal store outlives the day: a goal recorded today is used tomorrow (its episode log in tomorrow's folder);
     recording under its name replaces it; once removed, use_goal() refuses with the goals left."""

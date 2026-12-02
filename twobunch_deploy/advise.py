@@ -130,9 +130,12 @@ def pre_shift(entered: dict) -> dict:
 
 def step(background, streak_um_per_deg: float, seconds: float = 15, cut_polarity: str = "+") -> session.Reading:
     """session.step(), remembered for record_goal() and propose() with when it began and the writes sent before and
-    after it."""
+    after it. Only the latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which
+    over a day's steps would fill the kernel's memory (12-02); the step's files on disk keep them all."""
     before, began = actuate.writes, time.time()
     reading = session.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+    if _readings:
+        _readings[-1]["reading"] = _readings[-1]["reading"]._replace(medians={}, updates=[])
     _readings.append({"reading": reading, "values": values(reading), "writes": (before, actuate.writes),
                       "began": began})
     return reading
