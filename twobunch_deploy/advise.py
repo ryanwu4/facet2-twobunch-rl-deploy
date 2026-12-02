@@ -14,7 +14,8 @@ A session (v2 plan, 11-06):
                                 several writes
   remove_goal("A")              a goal that no longer applies
   cycle(background, streak)     step(), propose(), and when armed a y/N prompt: y applies, anything else declines
-  run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop
+  run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop; unarmed, a
+                                watch: proposals logged, nothing written (12-01)
   end_episode(); actuate.undo_all() or keep; actuate.disarm()
 
 Unarmed, cycle() is shadow mode: proposals are logged and nothing is written. The policy's inputs follow training's
@@ -360,24 +361,33 @@ def cycle(background, streak_um_per_deg: float, seconds: float = 15, cut_polarit
 
 
 def run(background, streak_um_per_deg: float, schedule: list | None = None, seconds: float = 15,
-        cut_polarity: str = "+") -> str:
+        cut_polarity: str = "+", minutes: float | None = None, retries: int = 0) -> str:
     """Closed loop (R8): cycles (step(), propose(), apply()) without asking, until a stop: a hold (the R3 alert among
-    them), a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, or
-    Ctrl-C (a write in flight finishes first). Needs the running episode and an armed session. `schedule`: [(goal name,
-    n), ...]: each goal for n applied proposals, then the next takes over mid-episode as training's goal changes did
+    them), a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, the
+    time limit, or Ctrl-C (a write in flight finishes first). Needs the running episode. `schedule`: [(goal name,
+    n), ...]: each goal for n proposals, then the next takes over mid-episode as training's goal changes did
     (history kept, the goal error restarting at the new goal); without one the episode's goal is kept. A stop ends the
-    schedule; to go on, pass the rest. Prints and returns why it stopped, and logs it; the episode stays, approved."""
+    schedule; to go on, pass the rest. Prints and returns why it stopped, and logs it; the episode stays, approved.
+
+    Unarmed it is a watch (12-01: the hold with ops' bunch-length feedbacks on, when arm() refuses): the same steps,
+    proposals (shadow, nothing written), holds, stops and logs. `minutes`: stop before a step that would begin after
+    this long. `retries` (the plan's, 12-01): holds don't stop it until more than this many in a row, or the R3 alert
+    (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before."""
     e = _running()
-    if not actuate.state()["armed"]:
-        raise RuntimeError("not armed: run() writes (cycle() unarmed is the shadow mode)")
+    armed = actuate.state()["armed"]
     plan = [(name, int(n)) for name, n in (schedule or [])]
     unknown = [name for name, _ in plan if name not in _goals()]
     if unknown or any(n < 1 for _, n in plan):
         raise ValueError(f"schedule {plan}: goals {unknown} unknown (goals: {sorted(_goals())}), or n < 1")
-    _log({"run": "started", "schedule": plan})
-    stop, current, left = None, None, None
+    _log({"run": "started", "schedule": plan, "armed": armed, "minutes": minutes, "retries": retries})
+    if not armed:
+        print("not armed: a watch, proposals logged and nothing written")
+    stop, current, left, held, began = None, None, None, 0, time.time()
     try:
         while stop is None:
+            if minutes is not None and time.time() - began >= 60 * minutes:
+                stop = "the time limit"
+                break
             if plan and not left:
                 current, left = plan.pop(0)
                 if current != e["name"]:
@@ -385,18 +395,25 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
             step(background, streak_um_per_deg, seconds, cut_polarity)
             p = propose()
             if p is None:
-                stop = "the R3 alert" if e["beam_holds"] >= ALERT_HOLDS else "a hold"
-            elif not any(p["change"]) and any(p["asked"]):
+                held += 1
+                if e["beam_holds"] >= ALERT_HOLDS:
+                    stop = "the R3 alert"
+                elif held > retries:
+                    stop = "a hold" if not retries else f"{held} holds in a row"
+                continue
+            held = 0
+            if armed and not any(p["change"]) and any(p["asked"]):
                 stop = "the budget used up on both controls"
-            else:
-                left = None if left is None else left - 1      # counted first: an interrupt waits for the decision
+                continue
+            left = None if left is None else left - 1          # counted first: an interrupt waits for the decision
+            if armed:
                 try:
                     apply(unattended=True)
                 except Exception as err:
                     stop = f"a failed write ({err}); the episode ended"
                     continue
-                if left == 0 and not plan:
-                    stop = "the end of the schedule"
+            if left == 0 and not plan:
+                stop = "the end of the schedule"
     except KeyboardInterrupt:
         stop = "Ctrl-C"
     rest = ([(current, left)] if left else []) + plan
