@@ -21,7 +21,9 @@ import numpy as np
 
 from . import actuate, advise, es
 
-CONTROLLERS = ("mbrl", "es", "simplex", "none")
+CONTROLLERS = ("mbrl", "es", "none")                # a block's controllers; simplex is the backup to ES, run by
+                                                    # controllers=("mbrl", "simplex", "none") if ES misbehaves (Ryan
+                                                    # 12-01: in the deploy simulation it did about as well as no action)
 DETUNE = {"L1": (0.25, 0.5), "L2": (0.375, 0.75)}   # deg: each block's size, drawn uniformly between these (the two
                                                     # controls scaled together; up to half the default budget, as
                                                     # training assumed), each control's sign at random (Ryan 12-01)

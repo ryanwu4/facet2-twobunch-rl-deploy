@@ -4,7 +4,7 @@ This is how to keep the two-bunch controller trials running on a shift without R
 
 ## What runs
 
-- **Return trials** (`plan.block`): the controller brings the beam back to where it was after a deliberate detune. Each block records a goal where the beam is, detunes L1 and L2 by a random amount, and gives each of the four controllers (MBRL, extremum seeking, simplex and no action), in random order, 32 steps to recover. After each trial it undoes every write, back to the starting setpoints. A block takes about an hour.
+- **Return trials** (`plan.block`): the controller brings the beam back to where it was after a deliberate detune. Each block records a goal where the beam is, detunes L1 and L2 by a random amount, and gives each of three controllers (MBRL, extremum seeking and no action), in random order, 32 steps to recover. After each trial it undoes every write, back to the starting setpoints. A block takes about 45 minutes. Simplex is a backup to extremum seeking that only Ryan runs, if extremum seeking misbehaves.
 - **Holds** (`plan.hold`): one controller keeps the beam on goal `A` for 30 minutes while the machine drifts. The usual cycle is MBRL, no action, ES, no action. Nothing is undone between holds, so each starts where the last one left the beam.
 - **Watch** (`plan.hold` while disarmed): the same 30 minutes with ops' bunch-length feedbacks on. Our side only records here, which is why you disarm.
 

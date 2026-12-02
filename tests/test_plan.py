@@ -26,9 +26,10 @@ def test_block(armed, monkeypatch):     # noqa: F811
     shuffled order, each run for its proposals and undone; the setpoints end where they began; one plan-log line a
     trial."""
     start, ledger, _ = armed
-    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(3 + 4 * (1 + plan.PROPOSALS))])
+    n = len(plan.CONTROLLERS)
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(3 + n * (1 + plan.PROPOSALS))])
     trials = plan.block(None, 1100.0, seed=7)
-    assert [t["stop"] for t in trials] == ["the end of the schedule"] * 4
+    assert [t["stop"] for t in trials] == ["the end of the schedule"] * n
     assert sorted(t["controller"] for t in trials) == sorted(plan.CONTROLLERS)
     detune = trials[0]["detune"]
     assert all(t["detune"] == detune for t in trials)
@@ -38,8 +39,8 @@ def test_block(armed, monkeypatch):     # noqa: F811
     manual = [w for w in lines(ledger)[1:] if w["state"] == "done" and "proposal" not in w and w["undo"] is None]
     for kind in ("L1", "L2"):
         moves = [w["delta"] for w in manual if w["kind"] == kind]
-        assert len(moves) == 4 * int(np.ceil(abs(detune[kind]) / pvs.WRITE[kind]["step"]))
-        assert sum(moves) == pytest.approx(4 * detune[kind])
+        assert len(moves) == n * int(np.ceil(abs(detune[kind]) / pvs.WRITE[kind]["step"]))
+        assert sum(moves) == pytest.approx(n * detune[kind])
     for name in SETPOINTS:
         assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
     assert all(abs(n) < 1e-6 for n in actuate.state()["net"].values())
