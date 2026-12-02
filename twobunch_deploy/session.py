@@ -161,7 +161,7 @@ def geometry_test(seconds: float = 3) -> dict:
     camera = machine.camera_settings()
     frames = machine.frames(seconds)
     if not frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     trained = np.stack([screen.trained_frame(f.data, camera) for f in frames])
     summary = {"camera": camera, "trained": screen.TRAINED,
                "differs": [k for k in screen.TRAINED if camera[k] != screen.TRAINED[k]],
@@ -172,6 +172,11 @@ def geometry_test(seconds: float = 3) -> dict:
     fig = viz.geometry(frames[-1].data, camera, f"DTOTR2, pulse ID {frames[-1].pulse_id}")
     fig.savefig(path.with_suffix(".png"))
     return summary
+
+
+class NoFrames(RuntimeError):
+    """A step got no camera frame: the camera isn't publishing (or the beam rate is 0). advise.run() and plan count it
+    as an acquisition hold, as a step whose TCAV or camera readbacks didn't answer (TimeoutError)."""
 
 
 class Background(NamedTuple):
@@ -189,7 +194,7 @@ def hand_crops(seconds: float):
     camera = machine.camera_settings()
     frames = machine.frames(seconds)
     if not frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     return camera, frames, np.stack([screen.trained_frame(f.data, camera) for f in frames])
 
 
@@ -266,7 +271,7 @@ def peek(background: Background, seconds: float = 0.5) -> dict:
 
     capture = acquire.capture(seconds)
     if not capture.frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     summary, crop, fig = newest(capture, background)
     path = save_record("S3", "peek", summary)
     np.savez_compressed(path.with_suffix(".npz"), raw=capture.frames[-1].data, crop=crop)
@@ -350,7 +355,7 @@ def peek_strip(background: Background, seconds: float = 4, streak_um_per_deg: fl
 
     capture = acquire.capture(seconds)
     if not capture.frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     x = screen.x_positions(capture.camera["RESOLUTION"])
     crops = np.stack([screen.trained_frame(f.data, capture.camera) for f in capture.frames])
     processed = [screen.process(crop, background.image) for crop in crops]
@@ -395,7 +400,7 @@ def processing_test(backgrounds: list[Background], seconds: float = 10) -> dict:
     camera = machine.camera_settings()
     frames = machine.frames(seconds)
     if not frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     x = screen.x_positions(camera["RESOLUTION"])
     summary = {"camera": camera, "frames": len(frames), "backgrounds": []}
     for background in backgrounds:
@@ -434,7 +439,7 @@ def tcav_test(seconds: float = 10) -> dict:
 
     capture = acquire.capture(seconds)
     if not capture.frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     summary = {"seconds": seconds, "frames": len(capture.frames), "updates": {}}
     for name in (pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE):
         pulse_ids = [u.pulse_id for u in capture.updates if u.name == name]
@@ -504,7 +509,7 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     read_before = time.perf_counter()
     capture = acquire.capture(seconds, drop_s)
     if not capture.frames:
-        raise RuntimeError(f"no frame in {seconds} s: is the camera publishing?")
+        raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     captured = time.perf_counter()
     crops = np.stack([screen.trained_frame(f.data, capture.camera) for f in capture.frames])
     x = screen.x_positions(capture.camera["RESOLUTION"])
@@ -536,8 +541,8 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "background": background.path, "streak_um_per_deg": streak_um_per_deg, "cut_polarity": cut_polarity,
         "seconds": seconds, "drop_s": drop_s,
         "camera": capture.camera, "frames": len(capture.frames),
-        "updates": dict(Counter(u.name for u in capture.updates)), "tags": dict(Counter(capture.tags)),
-        "reference": reference, "cut_row": read.cut, "polarity": polarity,
+        "updates": dict(Counter(u.name for u in capture.updates)), "missing_pvs": list(capture.missing),
+        "tags": dict(Counter(capture.tags)), "reference": reference, "cut_row": read.cut, "polarity": polarity,
         "reading": None if r is None else {
             "spacing_um": 1e6 * r["spacing"], "drive_sigma_z_um": 1e6 * r["drive_sigma_z"],
             "drive_charge_fraction": r["drive_charge_fraction"], "edge_frac": r["edge_frac"],

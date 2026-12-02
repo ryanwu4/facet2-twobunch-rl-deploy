@@ -30,18 +30,26 @@ def clean(tmp_path, monkeypatch):
 
 
 def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um"):
-    """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default)."""
+    """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default; a tuple: each
+    of them)."""
     checks = {"|spacing| > 60 um": True, "+ frames >= 15": True}
-    checks[failed] = valid
+    for check in (failed,) if isinstance(failed, str) else failed:
+        checks[check] = valid
     record = {"valid": valid, "checks": checks,
               "reading": {"spacing_um": spacing_um, "drive_sigma_z_um": sigma_z_um, "drive_charge_fraction": 0.7}}
     return session.Reading(record, f"step_{next(COUNT)}.json", {}, [])
 
 
 def feed(monkeypatch, *readings):
-    """session.step returns these, in order."""
+    """session.step returns these, in order, raising any that is an exception."""
     queue = list(readings)
-    monkeypatch.setattr(session, "step", lambda *args, **kw: queue.pop(0))
+
+    def step(*args, **kw):
+        r = queue.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(session, "step", step)
 
 
 def start(monkeypatch, *later):
@@ -150,6 +158,16 @@ def test_alert_after_beam_state_holds(monkeypatch, capsys):
     assert advise.state()["beam_holds"] == 1
     log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
     assert sum("alert" in e for e in log) == 1 and sum("held" in e for e in log) == 6
+
+
+def test_no_beam_is_an_acquisition_hold(monkeypatch, capsys):
+    """A reading whose frames (or intensity) fail as well as its cut and spacing is an acquisition hold: with no beam
+    or no frames of a polarity those fail too, so it doesn't count towards the alert (12-02)."""
+    start(monkeypatch, *[fake(valid=False, failed=("+ frames >= 15", "|spacing| > 60 um")) for _ in range(4)])
+    for _ in range(4):
+        advise.step(None, 1100.0)
+        assert advise.propose() is None
+    assert advise.state()["beam_holds"] == 0 and "ALERT" not in capsys.readouterr().out
 
 
 def test_goal_outside_training_is_recorded_with_a_warning(monkeypatch, capsys):
@@ -379,6 +397,19 @@ def test_run_retries_holds(monkeypatch):
     assert advise.run(None, 1100.0, retries=2) == "3 holds in a row"
     assert advise._episode["n"] == 1
     assert advise.run(None, 1100.0, retries=5) == "the R3 alert"
+
+
+def test_run_holds_on_a_step_that_raises(monkeypatch, capsys):
+    """A step with no frames, or a TCAV or camera readback that didn't answer, is an acquisition hold in run(): logged,
+    retried, counted towards `retries` (None: no limit), never towards the alert (12-02)."""
+    start(monkeypatch, session.NoFrames("no frame in 15 s"), TimeoutError("no answer from TCAV"), fake(), fake(),
+          TimeoutError("no answer from TCAV"), TimeoutError("no answer from TCAV"))
+    assert advise.run(None, 1100.0, schedule=[("A", 2)], retries=None) == "the end of the schedule"
+    assert advise.run(None, 1100.0, retries=1) == "2 holds in a row"
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    held = [e for e in log if "held" in e]
+    assert len(held) == 4 and not any(e["beam_state"] for e in held) and "NoFrames" in held[0]["failed"][0]
+    assert "hold, acquisition (no frame in 15 s)" in capsys.readouterr().out
 
 
 @needs_daq

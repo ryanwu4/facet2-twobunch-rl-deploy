@@ -113,3 +113,25 @@ def test_pv_log_default_names(replay, tmp_path, monkeypatch):
     session.stop_pv_log()
     logged = {str(n) for f in tmp_path.glob("*_V2/pvlog_*.npz") for n in np.load(f)["name"]}
     assert logged == {*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.BEAM, pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE}
+
+
+def test_updates_leave_out_pvs_only_recorded(monkeypatch):
+    """A PV that doesn't connect is left out of the updates and listed in `missing`, unless it is required (12-02: a
+    recorded PV's IOC rebooting no longer stops a step); by default every PV is required."""
+    names = list(pvs.BEAM)[:3]
+    dead = names[1]
+
+    class PV:
+        def __init__(self, name, **kw):
+            self.pvname = name
+
+        def wait_for_connection(self, timeout):
+            return self.pvname != dead
+
+        def disconnect(self):
+            pass
+    monkeypatch.setattr(machine.epics, "PV", PV)
+    with machine.updates(names, required=names[:1]) as got:
+        assert got.missing == [dead] and got == []
+    with pytest.raises(TimeoutError, match=dead), machine.updates(names):
+        pass

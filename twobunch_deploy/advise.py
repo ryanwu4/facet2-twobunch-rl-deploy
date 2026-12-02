@@ -49,7 +49,11 @@ MIN_L2_MOVE = 0.02      # deg: a smaller L2 change isn't written (under the mult
 KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
 ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert (R3)
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
-                        # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults
+                        # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults.
+                        # A hold is a beam-state hold only if every acquisition check passed: with no frames of a
+                        # polarity or no beam the cut and spacing fail too, and a beam trip isn't our moves (12-02)
+ACQUISITION_ERRORS = (TimeoutError, session.NoFrames)  # a step that raises one of these is an acquisition hold in run()
+                        # (a TCAV or camera readback that didn't answer, no frames): no reading, take another step
 
 _policy: controller.Policy | None = None
 _readings: list[dict] = []          # this kernel's step()s: the Reading, its features (None if invalid), the writes
@@ -361,7 +365,7 @@ def cycle(background, streak_um_per_deg: float, seconds: float = 15, cut_polarit
 
 
 def run(background, streak_um_per_deg: float, schedule: list | None = None, seconds: float = 15,
-        cut_polarity: str = "+", minutes: float | None = None, retries: int = 0) -> str:
+        cut_polarity: str = "+", minutes: float | None = None, retries: int | None = 0) -> str:
     """Closed loop (R8): cycles (step(), propose(), apply()) without asking, until a stop: a hold (the R3 alert among
     them), a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, the
     time limit, or Ctrl-C (a write in flight finishes first). Needs the running episode. `schedule`: [(goal name,
@@ -372,7 +376,8 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
     Unarmed it is a watch (12-01: the hold with ops' bunch-length feedbacks on, when arm() refuses): the same steps,
     proposals (shadow, nothing written), holds, stops and logs. `minutes`: stop before a step that would begin after
     this long. `retries` (the plan's, 12-01): holds don't stop it until more than this many in a row, or the R3 alert
-    (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before."""
+    (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before; None, only the R3 alert does. A step that
+    raises one of ACQUISITION_ERRORS (12-02) is an acquisition hold like any other: logged, counted, retried."""
     e = _running()
     armed = actuate.state()["armed"]
     plan = [(name, int(n)) for name, n in (schedule or [])]
@@ -392,13 +397,18 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
                 current, left = plan.pop(0)
                 if current != e["name"]:
                     e["next_goal"] = current            # switched by propose(), after the step's advance
-            step(background, streak_um_per_deg, seconds, cut_polarity)
-            p = propose()
+            try:
+                step(background, streak_um_per_deg, seconds, cut_polarity)
+                p = propose()
+            except ACQUISITION_ERRORS as err:
+                _log({"held": None, "failed": [repr(err)], "beam_state": False, "beam_holds": e["beam_holds"]})
+                print(f"hold, acquisition ({err}): no reading; take another step")
+                p = None
             if p is None:
                 held += 1
                 if e["beam_holds"] >= ALERT_HOLDS:
                     stop = "the R3 alert"
-                elif held > retries:
+                elif retries is not None and held > retries:
                     stop = "a hold" if not retries else f"{held} holds in a row"
                 continue
             held = 0
@@ -436,9 +446,11 @@ def state() -> dict:
 
 def _hold(e: dict, latest: dict) -> None:
     """A held reading: no proposal, and the episode doesn't advance. Logged with its failed checks; one that says the
-    beam itself is unreadable counts towards the alert (a valid reading resets the count), at ALERT_HOLDS (R3)."""
+    beam itself is unreadable, with every acquisition check passed, counts towards the alert (a valid reading resets
+    the count), at ALERT_HOLDS (R3)."""
     failed = [check for check, ok in checks(latest["reading"]).items() if not ok]
-    beam = [check for check in failed if check.startswith(BEAM_STATE)]
+    acquisition = [check for check in failed if not check.startswith(BEAM_STATE)]
+    beam = [] if acquisition else [check for check in failed if check.startswith(BEAM_STATE)]
     e["beam_holds"] += bool(beam)
     _log({"held": latest["reading"].path, "failed": failed, "beam_state": bool(beam), "beam_holds": e["beam_holds"]})
     print(f"hold, {'beam state' if beam else 'acquisition'} ({'; '.join(failed)}): no proposal, the episode doesn't "

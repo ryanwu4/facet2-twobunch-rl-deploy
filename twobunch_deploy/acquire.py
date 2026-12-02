@@ -39,20 +39,23 @@ class Capture(NamedTuple):
     phase: np.ndarray       # each frame's TCAV phase (deg); likewise
     tags: np.ndarray        # each frame's tag (tag)
     drop: np.ndarray        # True for the + and - frames less than drop_s after their polarity window began (dropped)
+    missing: tuple = ()      # the MONITORED PVs that didn't connect (left out: only the TCAV readbacks must answer)
 
 
 def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     """The camera readbacks, then every frame published during the next `seconds` with the TCAV readbacks of its
     pulse; each frame tagged, and the frames to drop after each flip marked. The PVs in MONITORED are monitored
-    alongside (summarise)."""
+    alongside (summarise); one that doesn't connect is left out and named in `missing` (12-02), as only the TCAV
+    readbacks are needed to read the step."""
     camera = machine.camera_settings()
-    with machine.updates([pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE, *MONITORED]) as updates:
+    tcav = [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
+    with machine.updates([*tcav, *MONITORED], required=tcav) as updates:
         frames = machine.frames(seconds)
-    updates = list(updates)
+    missing, updates = updates.missing, list(updates)
     amplitude, phase = (readback(frames, updates, name) for name in (pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE))
     tags = tag(amplitude, phase)
     return Capture(camera, frames, updates, amplitude, phase, tags,
-                   dropped([f.pulse_id for f in frames], tags, drop_s))
+                   dropped([f.pulse_id for f in frames], tags, drop_s), missing)
 
 
 def readback(frames: list, updates: list, name: str) -> np.ndarray:
