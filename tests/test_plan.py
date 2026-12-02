@@ -2,6 +2,7 @@
 with stand-in readings (session.step replaced) and the writes on the soft IOC and the stand-in multiknob service."""
 import itertools
 import json
+import types
 
 import numpy as np
 import pytest
@@ -80,6 +81,20 @@ def test_budget_used_up_is_a_result(armed, monkeypatch):     # noqa: F811
     assert [t["stop"] for t in trials] == [plan.BUDGET_USED] * len(plan.CONTROLLERS)
     for name in SETPOINTS:
         assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
+
+
+def test_a_hold_waits_for_its_beam(monkeypatch):
+    """A hold or a watch waits for a valid reading to start for as long as it would run (12-02): more unreadable
+    steps than RETRIES + 1 within its minutes are waited out; a block's start gives up after RETRIES + 1."""
+    monkeypatch.setattr(plan, "RETRIES", 1)
+    clock = itertools.count(0.0, 5.0)                    # plan's clock, 5 s a call: four steps fit in the minute
+    monkeypatch.setattr(plan, "time", types.SimpleNamespace(time=lambda: next(clock)))
+    feed(monkeypatch, *[fake(valid=False) for _ in range(4)], fake(150.0))
+    plan._valid_step(None, 1100.0, 15, "+", minutes=1)
+    assert advise._readings[-1]["values"] is not None and len(advise._readings) == 5
+    feed(monkeypatch, *[fake(valid=False) for _ in range(3)])
+    with pytest.raises(RuntimeError, match="2 invalid readings in a row before the trial"):
+        plan._valid_step(None, 1100.0, 15, "+")
 
 
 def test_watch_and_hold(monkeypatch):

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import time
 
 import numpy as np
 
@@ -99,7 +100,7 @@ def watch(background, streak_um_per_deg: float, goal: str = "A", controller: str
 
 def _hold(kind, background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity) -> dict:
     with _safe():
-        _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
+        _valid_step(background, streak_um_per_deg, seconds, cut_polarity, minutes=minutes)
         settings = dict(es.SETTINGS)
         es.SETTINGS["decay_rate"] = 1.0
         try:
@@ -156,12 +157,15 @@ def _record_goal(background, streak_um_per_deg, goal, seconds, cut_polarity) -> 
                        f"{advise.GOAL_READINGS + RETRIES} steps")
 
 
-def _valid_step(background, streak_um_per_deg, seconds, cut_polarity) -> None:
-    """Steps until one is valid (an episode starts on a valid reading taken after the last write), RETRIES at most."""
-    for _ in range(RETRIES + 1):
+def _valid_step(background, streak_um_per_deg, seconds, cut_polarity, minutes: float | None = None) -> None:
+    """Steps until one is valid (an episode starts on a valid reading taken after the last write): RETRIES + 1 at
+    most, or for `minutes` if that is longer (a hold or a watch waits as long as it would run, 12-02)."""
+    began, n = time.time(), 0
+    while n <= RETRIES or (minutes is not None and time.time() - began < 60 * minutes):
+        n += 1
         if _step(background, streak_um_per_deg, seconds, cut_polarity) and advise._readings[-1]["values"] is not None:
             return
-    raise RuntimeError(f"{RETRIES + 1} invalid readings in a row before the trial")
+    raise RuntimeError(f"{n} invalid readings in a row before the trial")
 
 
 def _step(background, streak_um_per_deg, seconds, cut_polarity) -> bool:
