@@ -469,13 +469,11 @@ def _outside(goal: dict) -> list[str]:
 
 def _decide(p: dict, decision: str, got: np.ndarray) -> dict:
     """Record a decision on proposal `p` and its outcome for the episode's next step: the action and the change the
-    beam got if applied, else 0 and 0. An answer in time (applied or declined) restarts the idle timer."""
+    beam got if applied, else 0 and 0."""
     p["decision"], p["applied"] = decision, got.tolist()
     if _episode is not None:
         _episode["outcome"] = (np.array(p["action"]) if decision.startswith("applied") else np.zeros(2), got)
         _log({"proposal": p["proposal"], "decision": decision, "applied": got.tolist()})
-    if decision.startswith("applied") or decision == "declined":
-        actuate.attended()
     return p
 
 

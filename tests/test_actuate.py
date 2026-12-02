@@ -130,10 +130,7 @@ def test_refusals(armed, monkeypatch):
         actuate.move_l1(-0.01)
     actuate.move_l1(0.25)                       # back towards the start is within it
     assert actuate.state()["net"]["L1"] == -0.75
-    monkeypatch.setattr(actuate, "IDLE_S", 0.0)
-    with pytest.raises(RuntimeError, match="idle|no write"):
-        actuate.move_l2(0.1)
-    assert actuate.state()["armed"] is False and not actuate.lock_path().exists()
+    actuate.disarm()
     with pytest.raises(RuntimeError, match="not armed"):
         actuate.move_l1(0.1)
     assert sum(e["state"] == "done" for e in lines(ledger)[1:]) == 5           # nothing written by the refusals

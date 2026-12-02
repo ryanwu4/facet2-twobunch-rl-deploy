@@ -292,13 +292,9 @@ def test_cycle_asks_and_decides(armed, monkeypatch):     # noqa: F811
     answers = iter(["y", "", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     assert advise.cycle(None, 1100.0)["decision"] == "applied"
-    before = time.time()
     assert advise.cycle(None, 1100.0)["decision"] == "declined"
-    assert actuate._session["last"] >= before            # an answer restarts the idle timer, as a write does
-    last = actuate._session["last"]
     monkeypatch.setattr(advise, "EXPIRE_S", 0.0)
     assert advise.cycle(None, 1100.0)["decision"] == "expired"
-    assert actuate._session["last"] == last              # a late answer doesn't
     reference = controller.Episode(advise.policy(), advise._episode["goal"], advise._readings[2]["values"])
     for action, change, r in ((ZERO, ZERO, 3), (np.array([0.4, 0.0]), np.array([0.1, 0.0]), 4), (ZERO, ZERO, 5)):
         reference.advance(action, change, advise._readings[r]["values"])     # applied, then declined: 0 and 0

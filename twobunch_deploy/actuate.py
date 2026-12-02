@@ -2,7 +2,7 @@
 else, and here allows them only in put_preq() and turn_knob().
 
 W1  arm(), disarm(), move_l1(), move_l2(), undo_all(), state(); pvaccess_version() for the session's record
-P1b episode and attended(), for advise.py: manual moves are refused while an episode runs (its moves come from
+P1b episode, for advise.py: manual moves are refused while an episode runs (its moves come from
     advise.apply(), with the proposal's number in the ledger), and answering a proposal counts as activity
 R8  held_interrupt(): Ctrl-C during a write is held until the write and its readback check finish
     arm(..., external=["L1"]) (12-01): for the hold under a slow detune, ops may move L1's PREQs while we write; their
@@ -31,7 +31,6 @@ from pathlib import Path
 from . import machine, pvs, session
 
 QUIET_S = 10.0          # arm() refuses if PREQ updated in this long: its feedback is still on
-IDLE_S = 600.0          # an armed session disarms after this long without a write
 L1_TOL = 1e-3           # deg: a PREQ must read back the value written to it within this
 L2_TOL = 0.01           # deg: each subbooster setpoint must move by the multiknob's delta within this. The L2 checks
                         # read the setpoints the knob sets (on 11-06 its 0.3 deg staircase and the undo landed within
@@ -41,7 +40,7 @@ KNOB_TIMEOUT_S = 10.0   # the multiknob call
 KNOB_SETTLE_S = 5.0     # the subbooster setpoints reach the gateway about once a second: wait at most this long
 UNDO_PAUSE_S = 1.0      # between undo_all()'s writes, so the setpoints step back at a pace the feedbacks can follow
 
-_session: dict | None = None    # this process's armed session: name, ledger, last write's time, multiknob connection
+_session: dict | None = None    # this process's armed session: name, ledger, multiknob connection, limits
 writes = 0                      # writes this process has sent, in any session (advise.py checks readings against it)
 episode: str | None = None      # the goal of the episode advise.py is running: manual moves are refused meanwhile
 _holding = False                # held_interrupt() is holding Ctrl-C
@@ -102,7 +101,7 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
         print(json.dumps(first), file=f)
     lock_path().write_text(json.dumps({"name": name, "pid": os.getpid(), "host": socket.gethostname(),
                                        "time": first["time"], "ledger": str(ledger)}))
-    _session = {"name": name, "ledger": ledger, "last": time.time(), "knob": None, "write": write, "step_scale": scale,
+    _session = {"name": name, "ledger": ledger, "knob": None, "write": write, "step_scale": scale,
                 "external": external}
     return first
 
@@ -242,12 +241,6 @@ def _held(write):
     return held
 
 
-def attended() -> None:
-    """Someone answered a proposal (advise.py): restart the idle timer, as a write does."""
-    if _session is not None:
-        _session["last"] = time.time()
-
-
 def pvaccess_version() -> str:
     """The version of p4p, the PVAccess client the multiknob call uses, or why it can't be imported."""
     try:
@@ -322,13 +315,11 @@ def _others(kind: str, now: dict) -> None:
 
 
 def _check(kind: str, delta: float) -> None:
-    """Refuse a write unless armed and active in the last IDLE_S (else disarm), `delta` is at most one of the session's
-    steps, and the session's net move stays within its budget."""
+    """Refuse a write unless armed, `delta` is at most one of the session's steps, and the session's net move stays
+    within its budget. (No idle limit: an armed session doesn't write by itself, and each write checks the setpoints
+    are where we left them; Ryan 12-02.)"""
     if _session is None:
         raise RuntimeError("not armed")
-    if time.time() - _session["last"] > IDLE_S:
-        disarm()
-        raise RuntimeError(f"disarmed: no write in {IDLE_S:.0f} s")
     limit = _session["write"][kind]
     if abs(delta) > limit["step"] + 1e-9:
         raise ValueError(f"{kind} {delta:+.3f} deg is more than one step ({limit['step']} deg)")
@@ -386,7 +377,6 @@ def _log(entry: dict) -> dict:
     entry = {**entry, "time": datetime.datetime.now().isoformat(timespec="milliseconds")}
     with open(_session["ledger"], "a") as f:
         print(json.dumps(entry), file=f)
-    _session["last"] = time.time()
     return entry
 
 
