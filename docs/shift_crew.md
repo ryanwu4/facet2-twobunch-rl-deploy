@@ -30,6 +30,11 @@ The plan stops by itself when something needs a person. Read the last message:
 - **`plan stopped: the R3 alert`, `... holds in a row`, or an error**: the beam was unreadable or something failed. The plan has already undone the session's writes and disarmed. Look at the beam (`session.peek(background)`) and the last step's figure. If it looks like the usual two bunches, re-arm and run the cell again. If not, ask ops and call Ryan.
 - **`a failed write`**: a write didn't land as expected, so the session disarmed itself and nothing more was written. The ledger's last lines (`actuate.state()["ledger"]`) show what moved. Call Ryan before arming again.
 - **Ctrl-C**: everything stops where it is; a write in progress finishes first. Then decide whether to undo (`actuate.undo_all()` returns to the arm point) or keep the setpoints, and disarm.
+- **The kernel died** (Jupyter says so, and restarts it): if only the browser or the SSH tunnel dropped, the kernel still runs in tmux and the trial carries on, so reconnect; a new kernel couldn't arm meanwhile anyway (`armed by ...`). If it died, its writes stay on the machine. Don't run the console from the top: its background cell would take a new background with the beam on. Run the two cells under *After a dead kernel* at the bottom of the console instead, then the *Steps* settings cell:
+  1. The first prints where the records go, which must be the shared area (else Jupyter restarted without `TWOBUNCH_DATA`: call Ryan), reads the dead session's lock (`dead`, `None` if it wasn't armed: nothing to undo) and loads the background it used.
+  2. The second arms at the hold budget, taking over the dead session's lock, undoes its writes back to where it armed, and disarms. It arms at the hold budget because reversing another session's writes counts against this session's budget, and on the way back can reach up to twice the dead session's.
+
+  Then arm as usual and run the trial's cell again. If the undo stops with `can't be undone`, a write was in progress when the kernel died: it has disarmed, so call Ryan. (Ryan: the dead ledger's last line is that write, `pending`. If the setpoints read its before values plus its delta, it landed: arm at the hold budget, reverse it by hand with `actuate.move_l2(-delta)` or `actuate.move_l1(-delta)`, and run the undo again. An L1 write that landed on one PREQ only, ops set back to the line's before values.) Note in the e-log when it died, which trial was running and what was undone.
 
 Holds while ops detune a klystron, or turn the laser waveplate to change the charge, need ops on hand. They're for day shift, run by Ryan.
 
@@ -52,7 +57,7 @@ The block, holds and watch cells are at the bottom of `console.ipynb` (*Beamtime
 | Watch with ops' feedbacks on | `actuate.disarm()`; ops turn the bunch-length feedbacks on; the watch cell (30 min); ops turn them off; the times in the e-log |
 | After `plan stopped: ...` | It has undone and disarmed already. `session.peek(background)` and the last step's figure: the usual two bunches, arm and run the cell again; otherwise ask ops and call Ryan |
 | After `a failed write` | Disarmed, nothing undone. Call Ryan before arming again; `actuate.state()["ledger"]` is the file whose last lines show what moved |
-| If the kernel died or was restarted | Call Ryan before arming again: the setpoints are wherever that session left them. `session.status()` still shows today's steps |
+| If the kernel died | Only the browser or tunnel dropped? Reconnect: it still runs. Otherwise not the console from the top: the two cells under *After a dead kernel* (they undo the dead session's writes), the *Steps* settings cell, then arm as usual and run the trial's cell again. `can't be undone`: call Ryan |
 | End the shift | `actuate.undo_all()` or keep; `actuate.disarm()`; the e-log |
 
 A step takes 20–30 s, a block about 45 min (three trials of 32 proposals), a hold 30 min.
@@ -68,7 +73,7 @@ A step takes 20–30 s, a block about 45 min (three trials of 32 proposals), a h
 | `actuate.arm("Name")` | Lets this kernel write, at the default budget: the net move from here stays within ±1.0° on L1 and ±1.5° on L2. Records the setpoints now (the arm point). Refuses if another kernel is armed, or if the PREQ feedback is moving PREQ. Moves nothing |
 | `actuate.arm("Name", budget={"L1": 3.0, "L2": 4.0})` | The same, for holds: the largest budget the policy trained with |
 | `actuate.state()` | Armed or not and by whom, the net move per control since arming, the ledger file, and any write that started but didn't finish |
-| `actuate.undo_all()` | Reverses this session's writes, newest first, back to the arm point; still armed afterwards (it stops and disarms only if a setpoint no longer reads what we wrote). Writes already undone are skipped, so running it again is safe |
+| `actuate.undo_all()` | Reverses this session's writes, newest first, back to the arm point; still armed afterwards (it stops and disarms only if a setpoint no longer reads what we wrote). Writes already undone are skipped, so running it again is safe. `actuate.undo_all(dead["ledger"])` does the same for a dead kernel's session, from its ledger file |
 | `actuate.disarm()` | Stops this kernel writing and frees the lock for another. Moves nothing: the setpoints stay where they are |
 | `plan.block(...)` (the block cell) | One block of return trials: records goal `return` where the beam is, draws one detune, then MBRL, ES and no action in random order, each detuned, given 32 proposals and undone. Needs an armed session with nothing written since arming or the last `undo_all()` |
 | `plan.hold(..., "A", controller)` (the holds cell) | One controller keeping the beam on goal `A` for 30 min. Nothing is undone at the end |
