@@ -236,7 +236,7 @@ def _proposer_record(chosen) -> dict:
         return {}
     if isinstance(chosen, (es.Policy, simplex.Policy)):
         return {"es" if isinstance(chosen, es.Policy) else "simplex":
-                {k: chosen.manifest[k] for k in ("settings", "weights", "budget")}}
+                {k: chosen.manifest[k] for k in ("settings", "weights", "budget", "scale") if k in chosen.manifest}}
     files = [controller.POLICIES / POLICY / f for f in ("policy.json", "weights.npz")]
     return {"policy": POLICY, "policy_sha256": hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()}
 

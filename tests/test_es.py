@@ -39,6 +39,23 @@ def test_update_is_xopts():
     np.testing.assert_allclose(points, XOPT, rtol=0, atol=1e-12)
 
 
+def test_scale_is_the_tuned_budget():
+    """ES's dither and steps in degrees don't depend on the session's budget (Ryan 12-02): at the hold budget (3 / 4
+    deg) it proposes what it does at the default one, from the same net move; only its box is wider."""
+    step = np.asarray(MANIFEST["action_step"])
+    default, hold = es.Policy(MANIFEST, [1.0, 1.5]), es.Policy(MANIFEST, [3.0, 4.0])
+    rng = np.random.default_rng(0)
+    for _ in range(50):                 # inside the default box: no clip either way
+        net = rng.uniform(-0.5, 0.5, 2) * es.SCALE
+        e_d, e_h = (es.Episode(p, GOAL, reading(170e-6), net=net) for p in (default, hold))
+        e_d.steps = e_h.steps = int(rng.integers(0, 64))
+        np.testing.assert_allclose(hold.act(e_h.inputs()), default.act(e_d.inputs()), atol=1e-12)
+    at_edge = np.array([0.95, 0.0, 0, 0.0, *step])     # L1 at 0.95 deg, the dither's first move +0.22 deg along L1
+    assert default.act(at_edge)[0] * step[0] == pytest.approx(0.05)
+    assert hold.act(at_edge)[0] * step[0] == pytest.approx(es.DT * es.SETTINGS["oscillation_size"])
+    assert hold.manifest["scale"] == [1.0, 1.5] and hold.manifest["budget"] == [3.0, 4.0]
+
+
 def test_episode_bookkeeping():
     """The cost is the training reward's goal term; the position follows the change written (not the action); the
     step setting sets only the step; a goal change keeps the position and step count; no episode length."""

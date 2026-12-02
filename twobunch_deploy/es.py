@@ -6,8 +6,9 @@ through the same loop as the MBRL policy.
 The update is Xopt 2.7's ExtremumSeekingGenerator (A. Scheinker, E.-C. Huang and C. Taylor,
 doi:10.1109/TCST.2021.3136133) for two controls, one cosine / sine pair at one dither frequency:
     p(i+1) = clip(p(i) + decay**i * DT * oscillation_size * (cos, sin)(DT * i + k * C(i)), -1, 1)
-- p: each control's net move normalised to the session's budget (net / budget), so [-1, 1] is the box the runner
-  clips to;
+- p: each control's net move normalised to SCALE, the default budget ES was tuned at (net / SCALE), clipped to the
+  session's budget box (+-budget / SCALE: [-1, 1] at the default budget). So its dither and steps in degrees are the
+  tuned ones whatever the session's budget; a larger budget only widens its box (Ryan 12-02);
 - i: the readings the episode has advanced on;
 - C: the cost of the latest reading.
 Unlike Xopt's generator, each step starts from the net move the runner actually wrote, so a clipped, declined or
@@ -35,6 +36,7 @@ from .controller import transform
 # 0.15); with no drift or wander it settles on the goal (about 4 um) where no decay stays near 19 um. For a long run()
 # schedule with goal changes set decay_rate to 1 before use_goal: by step 100 the dither is down to 13 %.
 SETTINGS = {"k": 0.25, "oscillation_size": 0.35, "decay_rate": 0.98}
+SCALE = np.array([1.0, 1.5])            # deg, L1 and L2: the box the settings were tuned in (the default budget, 11-28)
 WEIGHTS = {"bunch_spacing": 1.0, "drive_sigma_z": 0.5}                 # the training reward's goal weights
 DT = 2 * np.pi / 10                     # Xopt: 2 pi / (10 x the highest dither frequency), which is 1 for two controls
 
@@ -42,24 +44,27 @@ DT = 2 * np.pi / 10                     # Xopt: 2 pi / (10 x the highest dither 
 class Policy:
     """ES's rule: act(inputs) gives each control's action in [-1, 1], the change over the session's step, as
     controller.Policy.act does. `manifest`: the MBRL policy's, for its controls, action steps (the proposals' units)
-    and goals (the cost's terms); `budget`: the session's budget per control (deg), the box ES moves in."""
+    and goals (the cost's terms); `budget`: the session's budget per control (deg), the box ES moves in, in units
+    of SCALE."""
 
     def __init__(self, manifest: dict, budget, settings: dict | None = None):
         self.name = "extremum_seeking"
         self.settings = {**SETTINGS, **(settings or {})}
         self.budget = np.asarray(budget, float)
+        self.scale = SCALE
         self.manifest = {"name": self.name, "controls": manifest["controls"], "action_step": manifest["action_step"],
                          "goals": manifest["goals"], "blocks": [{"name": "es_state"}], "settings": self.settings,
-                         "weights": WEIGHTS, "budget": self.budget.tolist()}
+                         "weights": WEIGHTS, "budget": self.budget.tolist(), "scale": self.scale.tolist()}
 
     def act(self, inputs: np.ndarray) -> np.ndarray:
-        """inputs (Episode.inputs()): the normalised position (2), the readings advanced on, the cost, the session's
-        step per control (2, deg)."""
+        """inputs (Episode.inputs()): the position in units of SCALE (2), the readings advanced on, the cost, the
+        session's step per control (2, deg)."""
         p, i, cost, step = inputs[:2], inputs[2], inputs[3], inputs[4:6]
         s = self.settings
         phase = DT * i + s["k"] * cost
         move = s["decay_rate"] ** i * DT * s["oscillation_size"] * np.array([np.cos(phase), np.sin(phase)])
-        return (np.clip(p + move, -1, 1) - p) * self.budget / step
+        box = self.budget / self.scale
+        return (np.clip(p + move, -box, box) - p) * self.scale / step
 
 
 class Episode:
@@ -84,7 +89,7 @@ class Episode:
                          for g in self.policy.manifest["goals"]))
 
     def inputs(self) -> np.ndarray:
-        return np.concatenate([self.net / self.policy.budget, [self.steps, self.cost], self.step])
+        return np.concatenate([self.net / self.policy.scale, [self.steps, self.cost], self.step])
 
     def advance(self, action: np.ndarray, change: np.ndarray, reading: dict) -> None:
         """The step's action (ES's, or 0 if declined), the change it made (deg, as written) and the reading after it."""
