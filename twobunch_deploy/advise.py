@@ -304,7 +304,7 @@ def propose() -> dict | None:
                       "episode_step": e["inputs"].steps, "armed": armed, "values": latest["values"],
                       "action": action.tolist(), "asked": (action * step).tolist(), "change": change.tolist(),
                       "net": net.tolist(), "budget": budget.tolist(), "step": step.tolist(), "period_s": period,
-                      "inputs": inputs.tolist(), "decision": None})
+                      "inputs": inputs.tolist(), "external": actuate.external_moves(), "decision": None})
     print(_line(_proposal, e))
     return _proposal
 
@@ -533,4 +533,6 @@ def _line(p: dict, e: dict) -> str:
     return (f"proposal {p['proposal']} (episode step {p['episode_step']}, goal {e['name']}): "
             f"spacing {1e6 * v['bunch_spacing']:.1f} um (goal {1e6 * g['bunch_spacing']:.1f}), "
             f"drive sigma_z {1e6 * v['drive_sigma_z']:.1f} um (goal {1e6 * g['drive_sigma_z']:.1f}) | "
-            f"{change}{small} | net {net}{period}" + ("" if p["armed"] else " | shadow: not written"))
+            f"{change}{small} | net {net}{period}" + ("" if p["armed"] else " | shadow: not written")
+            + "".join(f" | {k} moved by others {m:+.3f} deg since our last write" for k, m in p["external"].items()
+                      if abs(m) > 1e-3))
