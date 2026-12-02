@@ -367,20 +367,20 @@ def cycle(background, streak_um_per_deg: float, seconds: float = 15, cut_polarit
 
 
 def run(background, streak_um_per_deg: float, schedule: list | None = None, seconds: float = 15,
-        cut_polarity: str = "+", minutes: float | None = None, retries: int | None = 0) -> str:
-    """Closed loop: cycles (step(), propose(), apply()) without asking, until a stop: a hold (the beam alert among
-    them), a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, the
+        cut_polarity: str = "+", minutes: float | None = None, retries: int | None = None) -> str:
+    """Closed loop: cycles (step(), propose(), apply()) without asking, until a stop: the beam alert, more holds in a
+    row than `retries`, a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, the
     time limit, or Ctrl-C (a write in flight finishes first). Needs the running episode. `schedule`: [(goal name,
     n), ...]: each goal for n proposals, then the next takes over mid-episode as training's goal changes did
     (history kept, the goal error restarting at the new goal); without one the episode's goal is kept. A stop ends the
     schedule; to go on, pass the rest. Prints and returns why it stopped, and logs it; the episode stays, approved.
 
     Unarmed it is a watch (12-01: the hold with ops' bunch-length feedbacks on, when arm() refuses): the same steps,
-    proposals (shadow, nothing written), holds, stops and logs. `minutes`: stop before a step that would begin after
-    this long. `retries` (the plan's, 12-01): holds don't stop it until more than this many in a row, or the beam
-    alert (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before; None, only the beam alert does. A
-    step that raises one of ACQUISITION_ERRORS (12-02) is an acquisition hold like any other: logged, counted,
-    retried."""
+    proposals (shadow, nothing written), holds and logs; the beam alert is logged but doesn't stop it, as nothing is
+    written (12-02). `minutes`: stop before a step that would begin after this long. `retries`: holds don't stop it
+    until more than this many in a row; None (the default, 12-02), never: they're waited out, and armed only the beam
+    alert (ALERT_HOLDS beam-state holds in a row) stops it. A step that raises one of ACQUISITION_ERRORS is an
+    acquisition hold like any other: logged, counted, retried."""
     e = _running()
     armed = actuate.state()["armed"]
     plan = [(name, int(n)) for name, n in (schedule or [])]
@@ -409,7 +409,7 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
                 p = None
             if p is None:
                 held += 1
-                if e["beam_holds"] >= ALERT_HOLDS:
+                if armed and e["beam_holds"] >= ALERT_HOLDS:
                     stop = "the beam alert"
                 elif retries is not None and held > retries:
                     stop = "a hold" if not retries else f"{held} holds in a row"
@@ -463,9 +463,10 @@ def _hold(e: dict, latest: dict) -> None:
     if beam and e["beam_holds"] == ALERT_HOLDS:
         last, state = actuate.last_write(), actuate.state()
         written = "none" if last is None else f"{last['kind']} {last['delta']:+.3f} deg at {last['time']}"
-        print(f"ALERT: {ALERT_HOLDS} readings in a row with the beam unreadable: operator decision needed (wait, "
-              f"end_episode() and move by hand, or undo_all()). Last write: {written}; net move: {state.get('net')}. "
-              "Nothing is proposed or written.")
+        print(f"ALERT: {ALERT_HOLDS} readings in a row with the beam unreadable: " + (
+              f"operator decision needed (wait, end_episode() and move by hand, or undo_all()). Last write: {written}; "
+              f"net move: {state.get('net')}. Nothing is proposed or written." if state["armed"] else
+              "not armed, so nothing to decide: logged, and a watch goes on."))
         _log({"alert": failed, "last_write": last, "net": state.get("net")})
     return None
 

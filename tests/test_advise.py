@@ -396,15 +396,17 @@ def test_run_unarmed_is_a_watch(monkeypatch, capsys):
     assert 3 <= advise._episode["n"] <= 6                                                # a few more steps
 
 
-def test_run_retries_holds(monkeypatch):
-    """retries (the plan's): acquisition holds are retried, up to `retries` in a row, then it stops; beam-state holds
-    stop at the beam alert (ALERT_HOLDS in a row) whatever the retries; a valid reading in between resets both."""
+def test_run_retries_holds(monkeypatch, capsys):
+    """retries: holds are retried, up to `retries` in a row, then it stops; a valid reading in between resets the
+    count. Unarmed (a watch) the beam alert is printed and logged but doesn't stop it (12-02); armed it does
+    (test_plan's block stop)."""
     acq = dict(valid=False, failed="+ frames >= 15")
     start(monkeypatch, fake(**acq), fake(**acq), fake(), fake(**acq), fake(**acq), fake(**acq),
-          fake(valid=False), fake(valid=False), fake(valid=False))
+          *[fake(valid=False) for _ in range(4)])
     assert advise.run(None, 1100.0, retries=2) == "3 holds in a row"
     assert advise._episode["n"] == 1
-    assert advise.run(None, 1100.0, retries=5) == "the beam alert"
+    assert advise.run(None, 1100.0, retries=3) == "4 holds in a row"
+    assert advise.state()["beam_holds"] == 4 and "a watch goes on" in capsys.readouterr().out
 
 
 def test_run_holds_on_a_step_that_raises(monkeypatch, capsys):
@@ -459,13 +461,13 @@ def test_run_with_a_goal_schedule(armed, monkeypatch):     # noqa: F811
 
 @needs_daq
 def test_run_stops_on_a_hold_and_reports_the_schedule_left(armed, monkeypatch, capsys):     # noqa: F811
-    """A hold stops the run and the schedule; what is left of it is printed. A goal switch asked for but not yet made
+    """With retries=0 a hold stops the run and the schedule; what is left of it is printed. A goal switch asked for but not yet made
     (the hold came first) is dropped, so later approved cycles keep the episode's goal."""
     start(monkeypatch, fake(), fake(valid=False, failed="+ frames >= 15"), fake(valid=False, failed="+ frames >= 15"))
-    assert advise.run(None, 1100.0, schedule=[("A", 3)]) == "a hold"
+    assert advise.run(None, 1100.0, schedule=[("A", 3)], retries=0) == "a hold"
     assert "schedule left: [('A', 2)]" in capsys.readouterr().out
     advise._save_goals({**advise._goals(), "B": {**advise._goals()["A"], "bunch_spacing": 170e-6}})
-    assert advise.run(None, 1100.0, schedule=[("B", 2)]) == "a hold"
+    assert advise.run(None, 1100.0, schedule=[("B", 2)], retries=0) == "a hold"
     assert "schedule left: [('B', 2)]" in capsys.readouterr().out
     assert "next_goal" not in advise._episode and advise.state()["episode"] == "A"
 
