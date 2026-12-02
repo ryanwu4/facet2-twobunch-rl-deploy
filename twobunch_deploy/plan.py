@@ -3,14 +3,17 @@ strings advise's and actuate's calls together: the same steps, goals, episodes, 
 
   block(...)   return trials: a goal where the beam is, then for each controller in shuffled order: the same detune,
                32 closed-loop proposals, undo_all() back to the goal's setpoints (armed at the default budget)
-  hold(...)    one controller holding a goal for 30 min (armed at the trained maximum budget, 3 / 4 deg); unarmed, the
-               watch of the stretches with ops' bunch-length feedbacks on (shadow proposals, nothing written)
+  hold(...)    one controller holding a goal for 30 min (armed at the trained maximum budget, 3 / 4 deg)
+  watch(...)   the same, disarmed, for the stretches with ops' bunch-length feedbacks on (shadow proposals, nothing
+               written)
 
 Each trial is a line in the day's plan log (data/<date>_V2/plan_<HHMMSS>.jsonl, one per kernel): what was run, its
-episode log, why it stopped. Acquisition holds are retried (RETRIES in a row). Any other stop (the R3 alert, too many
-holds, the budget, an error) stops the plan: armed, it undoes the session's writes and disarms, then raises with what to
-do next; after a failed write actuate has disarmed already and nothing more is written. Ctrl-C stops it where it is
-(a write in flight finishes first): undo_all() or keep is the crew's call.
+episode log, why it stopped. Holds (no reading, or an unreadable one) are retried: RETRIES in a row in a block, and in a
+hold or a watch until its time limit (12-02: beam trips outlast a few steps). A trial that ends with the budget used up
+on both controls is a result, not a stop. Any other stop (the R3 alert, too many holds, an error) stops the plan:
+armed, it undoes the session's writes and disarms, then raises with what to do next; after a failed write actuate has
+disarmed already and nothing more is written. Ctrl-C stops it where it is (a write in flight finishes first):
+undo_all() or keep is the crew's call.
 """
 from __future__ import annotations
 
@@ -29,7 +32,8 @@ DETUNE = {"L1": (0.25, 0.5), "L2": (0.375, 0.75)}   # deg: each block's size, dr
                                                     # training assumed), each control's sign at random (Ryan 12-01)
 PROPOSALS = 32                                      # per return trial, as in the deploy simulation (11-28)
 HOLD_MINUTES = 30
-RETRIES = 5                                         # acquisition holds in a row before the plan stops
+RETRIES = 20                                        # holds in a row before a block stops (about 10 min at 10 Hz)
+BUDGET_USED = "the budget used up on both controls"  # run()'s stop when every proposal is clipped to 0: a trial result
 
 _log_path = None
 
@@ -65,7 +69,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
                               cut_polarity=cut_polarity, retries=RETRIES)
             done.append(_trial("return", goal, controller, log, stop, detune=detune, order=order))
             advise.end_episode()
-            _check(stop, "the end of the schedule")
+            _check(stop, ("the end of the schedule", BUDGET_USED))
             actuate.undo_all()
     return done
 
@@ -73,10 +77,27 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
 def hold(background, streak_um_per_deg: float, goal: str = "A", controller: str = "mbrl",
          minutes: float = HOLD_MINUTES, seconds: float = 15, cut_polarity: str = "+") -> dict:
     """`controller` holding goal `goal` for `minutes`: a step, use_goal(goal, controller), run() for that long, then
-    end_episode(). ES's dither doesn't decay in a hold (decay_rate 1). Armed, arm at the trained maximum budget
-    ({"L1": 3.0, "L2": 4.0}); nothing is undone at its end: holds follow one another from where the last left the beam,
-    and undo_all() or keep is the crew's call at the end. Unarmed, it is the watch (feedbacks on). Returns its plan-log
-    line."""
+    end_episode(). Needs an armed session, at the trained maximum budget ({"L1": 3.0, "L2": 4.0}). ES's dither doesn't
+    decay in a hold (decay_rate 1). Nothing is undone at its end: holds follow one another from where the last left
+    the beam, and undo_all() or keep is the crew's call at the end. Returns its plan-log line."""
+    if not actuate.state()["armed"]:
+        raise RuntimeError('hold() needs an armed session: actuate.arm(name, budget={"L1": 3.0, "L2": 4.0}); '
+                           "watch() is the one that runs disarmed")
+    return _hold("hold", background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity)
+
+
+def watch(background, streak_um_per_deg: float, goal: str = "A", controller: str = "mbrl",
+          minutes: float = HOLD_MINUTES, seconds: float = 15, cut_polarity: str = "+") -> dict:
+    """hold()'s loop disarmed, for a stretch with ops' bunch-length feedbacks on: `controller`'s proposals on goal
+    `goal` logged for `minutes`, nothing written. Refuses while armed (it would write against the feedbacks). Returns
+    its plan-log line."""
+    if actuate.state()["armed"]:
+        raise RuntimeError("watch() runs disarmed: actuate.undo_all() (or keep), then actuate.disarm(), before ops turn "
+                           "their feedbacks on")
+    return _hold("watch", background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity)
+
+
+def _hold(kind, background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity) -> dict:
     with _safe():
         _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
         settings = dict(es.SETTINGS)
@@ -85,20 +106,21 @@ def hold(background, streak_um_per_deg: float, goal: str = "A", controller: str 
             advise.use_goal(goal, controller)
         finally:
             es.SETTINGS.update(settings)
-        log, kind = str(advise._episode["log"]), "hold" if actuate.state()["armed"] else "watch"
+        log = str(advise._episode["log"])
         stop = advise.run(background, streak_um_per_deg, seconds=seconds, cut_polarity=cut_polarity,
-                          minutes=minutes, retries=RETRIES)
+                          minutes=minutes, retries=None)
         line = _trial(kind, goal, controller, log, stop, minutes=minutes)
         advise.end_episode()
-        _check(stop, "the time limit")
+        _check(stop, ("the time limit", BUDGET_USED))
     return line
 
 
-def _check(stop: str, planned: str) -> None:
-    """A trial's run() stopped as `planned`, or the plan stops: Ctrl-C where it is, anything else through _safe."""
+def _check(stop: str, planned: tuple) -> None:
+    """A trial's run() stopped as one of `planned`, or the plan stops: Ctrl-C where it is, anything else through
+    _safe."""
     if stop == "Ctrl-C":
         raise KeyboardInterrupt("plan stopped by Ctrl-C: undo_all() or keep is the crew's call")
-    if stop != planned:
+    if stop not in planned:
         raise RuntimeError(stop)
 
 
@@ -126,7 +148,7 @@ def _record_goal(background, streak_um_per_deg, goal, seconds, cut_polarity) -> 
     """Steps until GOAL_READINGS of them are valid (at most RETRIES more steps), then record_goal(goal) from those."""
     first = len(advise._readings)
     for _ in range(advise.GOAL_READINGS + RETRIES):
-        advise.step(background, streak_um_per_deg, seconds, cut_polarity)
+        _step(background, streak_um_per_deg, seconds, cut_polarity)
         if sum(r["values"] is not None for r in advise._readings[first:]) == advise.GOAL_READINGS:
             advise.record_goal(goal)
             return
@@ -137,10 +159,20 @@ def _record_goal(background, streak_um_per_deg, goal, seconds, cut_polarity) -> 
 def _valid_step(background, streak_um_per_deg, seconds, cut_polarity) -> None:
     """Steps until one is valid (an episode starts on a valid reading taken after the last write), RETRIES at most."""
     for _ in range(RETRIES + 1):
-        advise.step(background, streak_um_per_deg, seconds, cut_polarity)
-        if advise._readings[-1]["values"] is not None:
+        if _step(background, streak_um_per_deg, seconds, cut_polarity) and advise._readings[-1]["values"] is not None:
             return
     raise RuntimeError(f"{RETRIES + 1} invalid readings in a row before the trial")
+
+
+def _step(background, streak_um_per_deg, seconds, cut_polarity) -> bool:
+    """advise.step(); False, printed, if it raised one of advise.ACQUISITION_ERRORS (no frames, a TCAV or camera
+    readback that didn't answer): no reading, as in run()."""
+    try:
+        advise.step(background, streak_um_per_deg, seconds, cut_polarity)
+        return True
+    except advise.ACQUISITION_ERRORS as err:
+        print(f"no reading ({err}): take another step")
+        return False
 
 
 def _trial(kind: str, goal: str, controller: str, log: str, stop: str, **extra) -> dict:

@@ -9,7 +9,7 @@ import pytest
 from conftest import needs_daq
 from test_actuate import armed, fresh, lines  # noqa: F401 (fixtures)
 from test_advise import clean, fake, feed  # noqa: F401 (clean: autouse)
-from twobunch_deploy import actuate, advise, es, machine, plan, pvs
+from twobunch_deploy import actuate, advise, es, machine, plan, pvs, session
 
 SETPOINTS = [*pvs.L1_SETPOINTS, *pvs.MULTIKNOB_MOVES]
 
@@ -65,21 +65,40 @@ def test_block_needs_the_arm_point(armed, monkeypatch):     # noqa: F811
     actuate.move_l1(0.1)
     with pytest.raises(RuntimeError, match="at its arm point"):
         plan.block(None, 1100.0)
+    with pytest.raises(RuntimeError, match="runs disarmed"):            # watch() never writes
+        plan.watch(None, 1100.0)
+
+
+@needs_daq
+def test_budget_used_up_is_a_result(armed, monkeypatch):     # noqa: F811
+    """A trial that ends with the budget used up on both controls is a result: the block goes on to the next
+    controller, each undone back to the arm point (12-02)."""
+    start, _, _ = armed
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(3 + len(plan.CONTROLLERS))])
+    monkeypatch.setattr(advise, "run", lambda *args, **kw: plan.BUDGET_USED)
+    trials = plan.block(None, 1100.0, seed=3)
+    assert [t["stop"] for t in trials] == [plan.BUDGET_USED] * len(plan.CONTROLLERS)
+    for name in SETPOINTS:
+        assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
 
 
 def test_watch_and_hold(monkeypatch):
-    """Unarmed, hold() is the watch: it runs for its minutes and logs a "watch" line. An ES hold's episode records the
-    dither not decaying (decay_rate 1); es.SETTINGS is left as it was."""
-    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(10)])
+    """watch() runs disarmed for its minutes and logs a "watch" line; hold() refuses unarmed (12-02: a hold after a
+    plan's stop, not re-armed, would otherwise run as watches). A step with no frames before it is retried. An ES
+    watch's or hold's episode records the dither not decaying (decay_rate 1); es.SETTINGS is left as it was."""
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(3)], session.NoFrames("no frame in 15 s"),
+         *[fake(150.0 + i % 3) for i in range(10)])
     for _ in range(3):
         advise.step(None, 1100.0)
     advise.record_goal("A")
-    line = plan.hold(None, 1100.0, "A", "es", minutes=0)
+    with pytest.raises(RuntimeError, match="needs an armed session"):
+        plan.hold(None, 1100.0, "A", "es", minutes=0)
+    line = plan.watch(None, 1100.0, "A", "es", minutes=0)
     assert line["trial"] == "watch" and line["stop"] == "the time limit" and line["controller"] == "es"
     first = json.loads(open(line["episode_log"]).readline())
     assert first["es"]["settings"]["decay_rate"] == 1.0 and es.SETTINGS["decay_rate"] == 0.98
     clock = itertools.count(0.0, 10.0)                   # 10 s a call: a few steps fit in the minute
     monkeypatch.setattr(advise.time, "time", lambda: next(clock))
     n = len(advise._readings)
-    assert plan.hold(None, 1100.0, "A", "mbrl", minutes=1)["stop"] == "the time limit"
+    assert plan.watch(None, 1100.0, "A", "mbrl", minutes=1)["stop"] == "the time limit"
     assert 2 <= len(advise._readings) - n <= 5
