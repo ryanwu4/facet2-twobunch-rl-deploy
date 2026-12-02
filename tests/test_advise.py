@@ -29,13 +29,13 @@ def clean(tmp_path, monkeypatch):
     advise.end_episode()
 
 
-def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um"):
+def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um", frames=30):
     """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default; a tuple: each
-    of them)."""
+    of them). `frames`: the tagged frames kept of each polarity (0: no beam)."""
     checks = {"|spacing| > 60 um": True, "+ frames >= 15": True}
     for check in (failed,) if isinstance(failed, str) else failed:
         checks[check] = valid
-    record = {"valid": valid, "checks": checks,
+    record = {"valid": valid, "checks": checks, "polarity": {sign: {"frames": frames} for sign in "+-"},
               "reading": {"spacing_um": spacing_um, "drive_sigma_z_um": sigma_z_um, "drive_charge_fraction": 0.7}}
     return session.Reading(record, f"step_{next(COUNT)}.json", {}, [])
 
@@ -161,13 +161,21 @@ def test_alert_after_beam_state_holds(monkeypatch, capsys):
 
 
 def test_no_beam_is_an_acquisition_hold(monkeypatch, capsys):
-    """A reading whose frames (or intensity) fail as well as its cut and spacing is an acquisition hold: with no beam
-    or no frames of a polarity those fail too, so it doesn't count towards the alert (12-02)."""
-    start(monkeypatch, *[fake(valid=False, failed=("+ frames >= 15", "|spacing| > 60 um")) for _ in range(4)])
-    for _ in range(4):
+    """With no beam (too few tagged frames, or no intensity) the cut and spacing fail too: an acquisition hold, not
+    counted towards the alert (12-02). Merged bands, with the frames there, fail the frames checks too (no band
+    statistics) and still count."""
+    no_beam = ("+ frames >= 15", "|spacing| > 60 um")
+    start(monkeypatch, *[fake(valid=False, failed=no_beam, frames=3) for _ in range(2)],
+          fake(valid=False, failed=("beam: median intensity >= 1e+05", "|spacing| > 60 um")),
+          *[fake(valid=False, failed=no_beam) for _ in range(3)])
+    for _ in range(3):
         advise.step(None, 1100.0)
         assert advise.propose() is None
     assert advise.state()["beam_holds"] == 0 and "ALERT" not in capsys.readouterr().out
+    for _ in range(3):
+        advise.step(None, 1100.0)
+        advise.propose()
+    assert advise.state()["beam_holds"] == 3 and "ALERT" in capsys.readouterr().out
 
 
 def test_goal_outside_training_is_recorded_with_a_warning(monkeypatch, capsys):

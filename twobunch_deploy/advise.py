@@ -39,7 +39,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import actuate, controller, es, machine, pvs, session, simplex
+from . import actuate, controller, es, machine, pvs, screen, session, simplex
 
 POLICY = "nf_screen_full_s0"
 GOAL_READINGS = 3       # record_goal() averages this many valid readings
@@ -50,8 +50,10 @@ KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
 ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
                         # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults.
-                        # A hold is a beam-state hold only if every acquisition check passed: with no frames of a
-                        # polarity or no beam the cut and spacing fail too, and a beam trip isn't our moves (12-02)
+                        # A hold is a beam-state hold only if the step had its beam: MIN_FRAMES tagged frames of each
+                        # polarity, a reference and the intensity. With no beam or no frames of a polarity the cut and
+                        # spacing fail too, and a beam trip isn't our moves (12-02). (The frames checks count frames
+                        # with band statistics, which merged bands don't have: they can't tell the two apart.)
 ACQUISITION_ERRORS = (TimeoutError, session.NoFrames)  # a step that raises one of these is an acquisition hold in run()
                         # (a TCAV or camera readback that didn't answer, no frames): no reading, take another step
 
@@ -447,11 +449,13 @@ def state() -> dict:
 
 def _hold(e: dict, latest: dict) -> None:
     """A held reading: no proposal, and the episode doesn't advance. Logged with its failed checks; one that says the
-    beam itself is unreadable, with every acquisition check passed, counts towards the alert (a valid reading resets
+    beam itself is unreadable, in a step that had its beam (BEAM_STATE), counts towards the alert (a valid reading resets
     the count), at ALERT_HOLDS."""
     failed = [check for check, ok in checks(latest["reading"]).items() if not ok]
-    acquisition = [check for check in failed if not check.startswith(BEAM_STATE)]
-    beam = [] if acquisition else [check for check in failed if check.startswith(BEAM_STATE)]
+    record = latest["reading"].record
+    had_beam = (all(record.get("polarity", {}).get(sign, {}).get("frames", 0) >= screen.MIN_FRAMES for sign in "+-")
+                and not any(c == "row-correction reference" or c.startswith("beam: median intensity") for c in failed))
+    beam = [check for check in failed if check.startswith(BEAM_STATE)] if had_beam else []
     e["beam_holds"] += bool(beam)
     _log({"held": latest["reading"].path, "failed": failed, "beam_state": bool(beam), "beam_holds": e["beam_holds"]})
     print(f"hold, {'beam state' if beam else 'acquisition'} ({'; '.join(failed)}): no proposal, the episode doesn't "
