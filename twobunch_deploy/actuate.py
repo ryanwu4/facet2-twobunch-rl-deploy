@@ -31,7 +31,10 @@ from . import machine, pvs, session
 QUIET_S = 10.0          # arm() refuses if PREQ updated in this long: its feedback is still on
 IDLE_S = 600.0          # an armed session disarms after this long without a write
 L1_TOL = 1e-3           # deg: a PREQ must read back the value written to it within this
-L2_TOL = 0.01           # deg: each subbooster setpoint must move by the multiknob's delta within this
+L2_TOL = 0.01           # deg: each subbooster setpoint must move by the multiknob's delta within this. The L2 checks
+                        # read the setpoints the knob sets (on 11-06 its 0.3 deg staircase and the undo landed within
+                        # 0.0002 deg), never a phase readback: ops trust those to a few tenths of a degree (12-01),
+                        # which couldn't tell a 0.3 deg move from none
 KNOB_TIMEOUT_S = 10.0   # the multiknob call
 KNOB_SETTLE_S = 5.0     # the subbooster setpoints reach the gateway about once a second: wait at most this long
 UNDO_PAUSE_S = 1.0      # between undo_all()'s writes, so the setpoints step back at a pace the feedbacks can follow

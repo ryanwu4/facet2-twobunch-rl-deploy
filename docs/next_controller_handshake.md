@@ -190,6 +190,7 @@ Each item gives what to change, why, where, how it's checked, and its status. St
 **R7. Settling after a write. Decided: measure first.**
 - Not built: the frames of the first step after a write are only dropped by the existing ≥ 1 s per-polarity-window rule.
 - Write timing (W1): a PREQ put completes in about 0.02 s; a multiknob turn plus its setpoint confirmation takes 0.64–1.31 s. The beam's settling after a write has never been measured with beam.
+- L2 readback accuracy (ops, 12-01): don't rely on the L2 phase readbacks to better than a few tenths of a degree. No check does: the multiknob's checks read the LI12–14 subbooster setpoints, which landed within 0.0002° of each 0.3° move and of the undo on 11-06 (`L2_TOL` stays 0.01°). The model's L2 already has a gain of 0.6–1.1 and 0.15–0.3° of phase wander per step.
 - Change: `step(drop_after_write_s=1.0)` drops frames within that time of the step's start when a write was sent just before.
 - Measure first, in the first approved-write session: compare the first and second halves of each step after a write. Build the drop above only if they differ. For now, nothing beyond a way to compare the two halves from the saved step records, if that isn't already possible.
 
