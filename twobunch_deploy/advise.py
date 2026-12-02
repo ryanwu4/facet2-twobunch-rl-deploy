@@ -10,6 +10,8 @@ A session (v2 plan, 11-06):
   use_goal("A")                 an episode on the latest reading, with no history, as training's reset
   use_goal("A", controller="es")   the same with extremum seeking proposing in the policy's place (es.py, R17)
   use_goal("A", controller="none") the same proposing no move: a run() of it records the drift alone (R17's trials)
+  use_goal("A", controller="simplex")   the same with Nelder-Mead proposing (simplex.py, ops 12-01): a move may take
+                                several writes
   remove_goal("A")              a goal that no longer applies
   cycle(background, streak)     step(), propose(), and when armed a y/N prompt: y applies, anything else declines
   run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop
@@ -36,7 +38,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import actuate, controller, es, machine, pvs, session
+from . import actuate, controller, es, machine, pvs, session, simplex
 
 POLICY = "nf_screen_full_s0"
 GOAL_READINGS = 3       # record_goal() averages this many valid readings
@@ -181,7 +183,9 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     controller="es": extremum seeking proposes instead (R17, es.py), in the session's budget box with es.SETTINGS,
     which the log's first line records; the rest (goals, clips, holds, decisions, logs, run()) is the same.
     controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
-    trial of the December comparison, run and logged as the other two (Ryan 11-28)."""
+    trial of the December comparison, run and logged as the other two (Ryan 11-28).
+    controller="simplex": Nelder-Mead proposes (simplex.py, ops 12-01) in the session's budget box like ES; its moves
+    may be longer than one write (apply() makes them in several), and once converged it parks on its best point."""
     global _episode, _proposal
     goals = _goals()
     if name not in goals:
@@ -190,8 +194,8 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     latest = _latest()
     if latest["values"] is None:
         raise RuntimeError("the latest reading is invalid: an episode starts on a valid one")
-    if controller not in ("mbrl", "es", "none"):
-        raise ValueError(f"controller {controller!r}: 'mbrl', 'es' or 'none'")
+    if controller not in ("mbrl", "es", "none", "simplex"):
+        raise ValueError(f"controller {controller!r}: 'mbrl', 'es', 'simplex' or 'none'")
     end_episode()
     now = datetime.datetime.now()
     _, net, budget, scale = _limits()
@@ -208,12 +212,13 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
 
 
 def _proposer(kind: str, goal: dict, values: dict, net, budget, scale) -> tuple:
-    """The episode's proposer and its inputs: the MBRL policy (controller.py) or extremum seeking (es.py) in the
-    session's budget box from its net move."""
+    """The episode's proposer and its inputs: the MBRL policy (controller.py), or extremum seeking (es.py) or simplex
+    (simplex.py) in the session's budget box from its net move."""
     if kind in ("mbrl", "none"):
         return policy() if kind == "mbrl" else _NoAction(), controller.Episode(policy(), goal, values, scale)
-    chosen = es.Policy(policy().manifest, budget)
-    return chosen, es.Episode(chosen, goal, values, scale, net)
+    module = es if kind == "es" else simplex
+    chosen = module.Policy(policy().manifest, budget)
+    return chosen, module.Episode(chosen, goal, values, scale, net)
 
 
 class _NoAction:
@@ -224,11 +229,13 @@ class _NoAction:
 
 
 def _proposer_record(chosen) -> dict:
-    """For the episode log's first line: the policy and its files' sha256, or ES's settings, weights and box."""
+    """For the episode log's first line: the policy and its files' sha256, or ES's or simplex's settings, weights and
+    box."""
     if isinstance(chosen, _NoAction):
         return {}
-    if isinstance(chosen, es.Policy):
-        return {"es": {k: chosen.manifest[k] for k in ("settings", "weights", "budget")}}
+    if isinstance(chosen, (es.Policy, simplex.Policy)):
+        return {"es" if isinstance(chosen, es.Policy) else "simplex":
+                {k: chosen.manifest[k] for k in ("settings", "weights", "budget")}}
     files = [controller.POLICIES / POLICY / f for f in ("policy.json", "weights.npz")]
     return {"policy": POLICY, "policy_sha256": hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()}
 
@@ -279,14 +286,19 @@ def propose() -> dict | None:
     if armed and not np.allclose(scale or [1.0, 1.0], e["inputs"].step_scale):
         raise RuntimeError(f"the episode runs at step setting {e['inputs'].step_scale.tolist()}, the session is "
                            f"armed at {scale or [1.0, 1.0]}: use_goal() again")
-    if armed and e["controller"] == "es" and not (np.allclose(e["policy"].budget, budget)
-                                                  and np.allclose(e["inputs"].net, net, atol=1e-6)):
-        raise RuntimeError(f"ES moves in the box +-{e['policy'].budget.tolist()} from net {e['inputs'].net.tolist()}; "
-                           f"the session is armed at +-{budget.tolist()} with net {net.tolist()}: use_goal() again")
+    if armed and e["controller"] in ("es", "simplex") and not (np.allclose(e["policy"].budget, budget)
+                                                              and np.allclose(e["inputs"].net, net, atol=1e-6)):
+        raise RuntimeError(f"{'ES' if e['controller'] == 'es' else 'Simplex'} moves in the box "
+                           f"+-{e['policy'].budget.tolist()} from net "
+                           f"{e['inputs'].net.tolist()}; the session is armed at +-{budget.tolist()} with net "
+                           f"{net.tolist()}: use_goal() again")
     inputs = e["inputs"].inputs()
     action = e["policy"].act(inputs)
     step = e["inputs"].step
-    change = controller.clip(action, step, net, budget)
+    if e["controller"] == "simplex":    # a move may take several writes (apply()): only the budget clips it
+        change = np.clip(action * step, -budget - net, budget - net)
+    else:
+        change = controller.clip(action, step, net, budget)
     e["n"], e["proposed"] = e["n"] + 1, True
     _proposal = _log({"proposal": e["n"], "made": time.time(), "reading": latest["reading"].path,
                       "episode_step": e["inputs"].steps, "armed": armed, "values": latest["values"],
@@ -298,9 +310,11 @@ def propose() -> dict | None:
 
 
 def apply(unattended: bool = False) -> dict:
-    """Write the latest proposal, once: L1 (unless its change is 0), then L2 (unless under MIN_L2_MOVE). Refused if it
-    has been decided, expired (EXPIRE_S) or a newer reading taken, or if not armed. A failed write ends the episode
-    (actuate disarms). Ctrl-C meanwhile waits until the writes are made, checked and the decision recorded (R8)."""
+    """Write the latest proposal, once: L1 (unless its change is 0), then L2 (unless under MIN_L2_MOVE). A simplex
+    proposal longer than one write is made in the fewest equal writes within the session's step, all under its number.
+    Refused if it has been decided, expired (EXPIRE_S) or a newer reading taken, or if not armed. A failed write ends
+    the episode (actuate disarms); the decision records what was written. Ctrl-C meanwhile waits until the writes are
+    made, checked and the decision recorded (R8)."""
     p = _undecided()
     if not actuate.state()["armed"]:
         raise RuntimeError("not armed: the proposal stays undecided (shadow)")
@@ -310,12 +324,13 @@ def apply(unattended: bool = False) -> dict:
     got = np.zeros(2)
     with actuate.held_interrupt():
         try:
-            if p["change"][0] != 0:
-                actuate.move_l1(p["change"][0], proposal=p["proposal"])
-                got[0] = p["change"][0]
-            if abs(p["change"][1]) >= MIN_L2_MOVE:
-                actuate.move_l2(p["change"][1], proposal=p["proposal"])
-                got[1] = p["change"][1]
+            for i, (move, change, step) in enumerate(zip((actuate.move_l1, actuate.move_l2), p["change"], p["step"])):
+                if change == 0 or (i == 1 and abs(change) < MIN_L2_MOVE):
+                    continue
+                n = int(np.ceil(abs(change) / step - 1e-9))         # 1 but for a simplex move longer than a step
+                for _ in range(n):
+                    move(change / n, proposal=p["proposal"])
+                    got[i] += change / n
         except Exception:
             _decide(p, "failed", got)
             end_episode()

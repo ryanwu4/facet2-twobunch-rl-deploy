@@ -111,5 +111,5 @@ def test_no_action_through_advise(armed, monkeypatch):     # noqa: F811
     assert [p["change"] for p in log if "made" in p] == [[0.0, 0.0]] * 3
     assert [(d["decision"], d["applied"]) for d in log if "applied" in d] == [("applied (unattended)", [0.0, 0.0])] * 3
     assert lines(ledger)[1:] == []                              # nothing written
-    with pytest.raises(ValueError, match="'mbrl', 'es' or 'none'"):
+    with pytest.raises(ValueError, match="'mbrl', 'es', 'simplex' or 'none'"):
         advise.use_goal("A", controller="pid")
