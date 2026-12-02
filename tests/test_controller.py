@@ -1,4 +1,4 @@
-"""P1: controller.py against the reference data twobunch-s2e-rl's deploy_export wrote with each policy: the numpy runner
+"""Controller.py against the reference data twobunch-s2e-rl's deploy_export wrote with each policy: the numpy runner
 against the torch policy, and the inputs against the training env's own, step by step."""
 import json
 import shutil

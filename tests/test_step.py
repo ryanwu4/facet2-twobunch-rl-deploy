@@ -1,4 +1,4 @@
-"""S5: the row correction and the step reading.
+"""The row correction and the step reading.
 
 The synthetic tests run everywhere. The comparisons with Yiheng Ye's row correction and with the v7 replay
 (online_replay_v7_noauto_2026-10-19) on the DAQ runs, and the session test on the soft IOC, run only where those
@@ -144,7 +144,7 @@ def test_read_step():
 
 
 def test_read_step_cut_polarity():
-    """The energy cut from the - frames (R13): with the + frames' bands 10 rows lower, the default cut follows the +
+    """The energy cut from the - frames: with the + frames' bands 10 rows lower, the default cut follows the +
     frames and cut_polarity="-" the - frames; both polarities' statistics use the cut taken."""
     tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
     crops, tags, drop, background = frames_for(tags)
@@ -346,7 +346,7 @@ def test_step(replay, tmp_path, monkeypatch):
     per_shot = per_shot_values()
     constants = constant_values()
     assert 0.0 in constants.values()                              # LI11:SBST:1:PDES, 0 in the DAQ
-    for name, value in constants.items():                         # S6, S7: one update each, on subscribing
+    for name, value in constants.items():                         # one update each, on subscribing
         assert r.record["phases"][name] == {"updates": 1, "median": value, "first": value, "last": value,
                                             "zeros": int(value == 0), "nans": 0, "sentinels": 0}
     for name in next(iter(per_shot.values())):                    # one per frame with a shot
@@ -357,14 +357,14 @@ def test_step(replay, tmp_path, monkeypatch):
                                         "first": acquire.number(values[0]), "last": acquire.number(values[-1]),
                                         "zeros": values.count(0), "nans": len(values) - len(finite),
                                         "sentinels": 0}
-    for name, value in DRIFT_STAND_IN.items():                   # S8: one update each, on subscribing
+    for name, value in DRIFT_STAND_IN.items():                   # one update each, on subscribing
         assert r.record["drift"][name] == {"updates": 1, "median": value, "first": value, "last": value, "zeros": 0,
                                            "nans": 0, "sentinels": 0}
-    for name, value in BEAM_STAND_IN.items():                    # R16: the same
+    for name, value in BEAM_STAND_IN.items():                    # the same
         assert r.record["beam"][name] == {"updates": 1, "median": value, "first": value, "last": value, "zeros": 0,
                                           "nans": 0, "sentinels": 0}
     assert r.record["magnets"] == magnet_values()
-    assert r.record["slow"] == SLOW_STAND_IN                      # R16: read once before the capture
+    assert r.record["slow"] == SLOW_STAND_IN                      # read once before the capture
     assert 0 < r.record["timing_s"]["read_before"] < r.record["timing_s"]["capture"]
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
     np.testing.assert_equal(json.loads(Path(r.path).read_text()), json.loads(json.dumps(r.record)))

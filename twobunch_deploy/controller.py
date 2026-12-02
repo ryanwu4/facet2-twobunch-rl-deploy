@@ -1,4 +1,4 @@
-"""P1: the policy and its inputs, built as its training env built them (twobunch-s2e-rl, DeltaControlEnvV4 and V5).
+"""The policy and its inputs, built as its training env built them (twobunch-s2e-rl, DeltaControlEnvV4 and V5).
 numpy only; no PV access.
 
 A policy is exported by twobunch-s2e-rl's deploy_export to policies/<name>/: policy.json (the manifest: the input

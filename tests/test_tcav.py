@@ -1,4 +1,4 @@
-"""S4: TCAV readbacks matched to frames by pulse ID, the off / + / - tags and the frames dropped after each flip.
+"""TCAV readbacks matched to frames by pulse ID, the off / + / - tags and the frames dropped after each flip.
 
 The synthetic tests run everywhere. The comparison with Yiheng Ye's classify_tcav_shots on the DAQ runs, and the
 session test on the soft IOC, run only where those are (conftest.py).

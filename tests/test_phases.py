@@ -1,4 +1,4 @@
-"""S6, S7: the L1 and L2 PVs, monitored during each step's capture and by phases_test().
+"""The L1 and L2 PVs, monitored during each step's capture and by phases_test().
 
 The synthetic tests run everywhere; the session test on the soft IOC only where its DAQ data are (conftest.py).
 step()'s record of them is tested in test_step.py.

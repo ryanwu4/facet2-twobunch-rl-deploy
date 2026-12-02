@@ -5,10 +5,10 @@ stage's PR shows exactly which PVs it adds. Only actuate.py writes, and only wha
 """
 
 # The RAW plugin's array: the camera driver's output (port PS107) with no plugin in between, the same arrays
-# the DAQ's HDF5 plugin saves (S2; S1 read Image:ArrayData, which goes through the ROI plugin)
+# the DAQ's HDF5 plugin saves (the first camera test read Image:ArrayData, which goes through the ROI plugin)
 CAMERA = "CAMR:LI20:107:RAW:ArrayData"
 
-# DTOTR2 camera readbacks, read before each capture (S2). The part after the last colon is the key
+# DTOTR2 camera readbacks, read before each capture. The part after the last colon is the key
 # machine.camera_settings() returns; for the first ten it is also the DAQ metadata's (metadata.DTOTR2) and
 # screen.TRAINED's.
 CAMERA_SETTINGS = {
@@ -32,12 +32,12 @@ CAMERA_SETTINGS = {
 }
 
 # The XTCAV's amplitude (MV) and phase (deg at 11.424 GHz) readbacks, read with every frame and matched to it by
-# pulse ID (S4). The DAQ's names (BSA_List_S20). On srv01 (11-02, by hand) they update every 12 pulse IDs (30 Hz),
+# pulse ID. The DAQ's names (BSA_List_S20). On srv01 (11-02, by hand) they update every 12 pulse IDs (30 Hz),
 # timestamped with the pulse: every camera frame (10 Hz) has its own.
 TCAV_AMPLITUDE = "TCAV:LI20:2400:A"
 TCAV_PHASE = "TCAV:LI20:2400:P"
 
-# L1: the LI11 klystrons 11 and 21 (S6). Monitored during each step's capture. FAST_PACTBR and FAST_AACTBR are the
+# L1: the LI11 klystrons 11 and 21. Monitored during each step's capture. FAST_PACTBR and FAST_AACTBR are the
 # phase and amplitude readbacks the DAQ records as FB:FAST_PACT and FB:FAST_AACT: BSA PVs, read at beam rate with the
 # event definition's name (BR) appended (Zack, 11-05). On srv01 (11-05, by hand) they updated once per shot, with the
 # shot's pulse ID. PREQ is the absolute phase setpoint ops move L1 with; a feedback writes the same value to both
@@ -54,7 +54,7 @@ L1 = {
     "KLYS:LI11:21:SSSB_PDES": "L1 klystron 21 subbooster phase setpoint, deg",
 }
 
-# L2: the subbooster phase setpoints of sectors 11-14, and their phase readbacks (S7). The L2 multiknob moves LI12-14's
+# L2: the subbooster phase setpoints of sectors 11-14, and their phase readbacks. The L2 multiknob moves LI12-14's
 # 1:1 (DAQ, 10-16). LI11's phases L2's klystrons 4-8 (F2_live_model) and the multiknob doesn't move it (0 throughout
 # TEST_15668). Monitored during each step's capture. The DAQ's nonBSA names (nonBSA_List_LINAC_SBST).
 L2 = {
@@ -68,7 +68,7 @@ L2 = {
     "LI14:SBST:1:PHAS": "LI14 subbooster phase readback, deg",
 }
 
-# Bunch length (S8): the raw signals of the four bunch-length monitors, which the DAQ records as BSA PVs (BSA_List_S10,
+# Bunch length: the raw signals of the four bunch-length monitors, which the DAQ records as BSA PVs (BSA_List_S10,
 # S11, S14 and S20, as BLEN:...:BRAW), read at beam rate like the L1 readbacks. Monitored during each step's capture.
 # Their absolute counts aren't comparable across sessions, only their changes within one.
 BLEN = {
@@ -78,7 +78,7 @@ BLEN = {
     "BLEN:LI20:3014:BRAWBR": "sector 20 bunch length monitor, raw",
 }
 
-# Drift monitors (S8), monitored during each step's capture. F2_live_model's estimates for L2 and L3 of the energy gain
+# Drift monitors, monitored during each step's capture. F2_live_model's estimates for L2 and L3 of the energy gain
 # and chirp (MeV) and the fudge (design gain over the klystrons' sum), and its heartbeat: on srv01 (11-04, by hand)
 # L2's changed about once a second and L3's not in a minute. The LI14 klystron pair whose phase setpoints moved by
 # about 1 deg at 0.7 Hz (11-04), with the readbacks the E331 DAQ records for it (nonBSA_List_LINAC_L2KLYS).
@@ -100,7 +100,7 @@ DRIFT = {
     "LI14:KLYS:51:AMPL": "LI14 klystron 5 amplitude readback",
 }
 
-# Beam PVs (R16, Ryan 11-27), monitored during each step's capture beside the drift monitors: the charge (the
+# Beam PVs (Ryan 11-27), monitored during each step's capture beside the drift monitors: the charge (the
 # BC11 loss grows with the L1 chirp), the energy at the three dispersive points (whether the energy feedbacks held),
 # the injector RF (taken as fixed by the policy) and the laser. Names checked on srv01 at 10 Hz beam on 11-27
 # (to_srv01/v2_pv_check.py, data/srv01/pv_check_v2): the BR names update every shot with its pulse ID; the toroids'
@@ -141,7 +141,7 @@ BEAM = {
     "PMTR:HT10:950:PWR": "laser heater power meter, mJ",
 }
 
-# The BC20 sextupole movers (R10, R16; Ryan 11-27): each mover's x and y setpoint, which Zack's F2_sextupoles GUI
+# The BC20 sextupole movers (Ryan 11-27): each mover's x and y setpoint, which Zack's F2_sextupoles GUI
 # writes, and its potentiometer readback, which tracked the setpoint to 0.04 mm on 11-27 (the LVDT readbacks, AO5x2
 # and AO5x7, sat up to 0.6 mm from it). Soft PVs on facet-daemon1, mm; their records' DESC name each magnet by its
 # supply.
@@ -164,7 +164,7 @@ MOVERS = {
     "SIOC:SYS1:ML00:AO573": "S1ER (2365) mover y pot readback, mm",
 }
 
-# Slow PVs (R16, Ryan 11-27), read once before each step's capture with the magnets, not monitored during it: the
+# Slow PVs (Ryan 11-27), read once before each step's capture with the magnets, not monitored during it: the
 # movers; the L2 klystrons' amplitude and phase readbacks (SLC, the stations of E331's nonBSA_List_LINAC_L2KLYS but
 # LI14 4 and 5, which are drift PVs; a tripped or swapped klystron changes L2's gain and chirp, and on 11-27 12-7 read
 # -800 / -10000; LI12:KLYS:61:AMPL didn't answer); the laser's settings; the RF gun's cooling water; BC20's jaw
@@ -189,7 +189,7 @@ SLOW = {
     "COLL:LI20:2085:GETCENTER": "BC20 jaw collimator centre, mm",
 }
 
-# Magnets (S8), read once at the start of each step and by optics_test(): supply readbacks (BACT), under the DAQ's
+# Magnets, read once at the start of each step and by optics_test(): supply readbacks (BACT), under the DAQ's
 # names (nonBSA_List_S20Magnets, nonBSA_List_S19).
 # - The final-focus and spectrometer quads (kG), named as in F2_live_model's unaliased-elements.csv. The DAQ values
 #   bear that map out: each supply is within 0.6% of its magnet's golden strength (twobunch-s2e-rl,
@@ -249,7 +249,7 @@ MAGNETS_IN_DAQ = {
     "LI20:LGPS:2365:BACT": 1399.9952,
 }
 
-# v2 writes (W1), the only ones actuate.py makes. L1: both phase setpoints, absolute, the same delta to each, as ops
+# v2 writes, the only ones actuate.py makes. L1: both phase setpoints, absolute, the same delta to each, as ops
 # move L1. L2: the phase multiknob, a delta, through the AIDA-PVA service ops' multiknob wrapper calls. It moves
 # the LI12-14 subbooster phase setpoints 1:1 (DAQ, 10-16), which is what the readback check reads.
 L1_SETPOINTS = ["KLYS:LI11:11:PREQ", "KLYS:LI11:21:PREQ"]
@@ -264,12 +264,12 @@ STEP_SCALE = (0.3, 1.5)
 
 # PV name -> what it is and the stage that added it
 READ: dict[str, str] = {
-    CAMERA: "DTOTR2 XTCAV camera image, raw flat array (S1)",
-    **{name: f"DTOTR2 {what} (S2)" for name, what in CAMERA_SETTINGS.items()},
-    TCAV_AMPLITUDE: "XTCAV amplitude readback, MV (S4)",
-    TCAV_PHASE: "XTCAV phase readback, deg (S4)",
-    **{name: f"{what} (S6)" for name, what in L1.items()},
-    **{name: f"{what} (S7)" for name, what in L2.items()},
-    **{name: f"{what} (S8)" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
-    **{name: f"{what} (R16)" for name, what in {**BEAM, **SLOW}.items()},
+    CAMERA: "DTOTR2 XTCAV camera image, raw flat array",
+    **{name: f"DTOTR2 {what}" for name, what in CAMERA_SETTINGS.items()},
+    TCAV_AMPLITUDE: "XTCAV amplitude readback, MV",
+    TCAV_PHASE: "XTCAV phase readback, deg",
+    **{name: f"{what}" for name, what in L1.items()},
+    **{name: f"{what}" for name, what in L2.items()},
+    **{name: f"{what}" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
+    **{name: f"{what}" for name, what in {**BEAM, **SLOW}.items()},
 }

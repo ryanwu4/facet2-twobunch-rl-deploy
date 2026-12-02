@@ -1,11 +1,11 @@
-"""Image processing: the region of the camera the analysis uses, oriented and cropped like the DAQ images (S2);
-the background, noise processing, energy cut and band statistics of one frame (S3); the row correction, the step's
-energy cut and the step reading (S5).
+"""Image processing: the region of the camera the analysis uses, oriented and cropped like the DAQ images;
+the background, noise processing, energy cut and band statistics of one frame; the row correction, the step's
+energy cut and the step reading.
 
-S3 and S5 re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py: preprocess_shot, process_noisy_image,
-the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold, band_stats, step_cut,
-step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings). Tests check them
-against both on DAQ frames, and the step readings against the v7 replay.
+The frame processing and the step reading re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py:
+preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
+band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
+Tests check them against both on DAQ frames, and the step readings against the v7 replay.
 """
 from __future__ import annotations
 
@@ -308,7 +308,7 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     1. process each +, - and off frame (process);
     2. the row-correction reference from the off frames (row_reference), and each + and - frame's rows shifted by it;
     3. the step's cut from the kept frames of `cut_polarity` (step_cut; "+" as the DAQ analysis, "-" where the
-       session's TCAV sign pairing is reversed against E300's, as on E331, R13), and each + and - frame's band
+       session's TCAV sign pairing is reversed against E300's, as on E331), and each + and - frame's band
        statistics at that cut;
     4. the reading from the kept frames with statistics (reading).
     The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference, a cut,

@@ -1,20 +1,20 @@
-"""P1b (v2): the policy's goals, episodes and proposals, and the approved cycle. Writes only through actuate's moves, so
-arm(), the limits, the budget and the ledger apply as in W1. Each episode's proposals and decisions go in its log,
-data/<date>_V2/episode_<HHMMSS_mmm>.jsonl. Goals are kept in data/goals.json until removed or replaced (R15).
+"""The policy's goals, episodes and proposals, and the approved cycle. Writes only through actuate's moves, so
+arm(), the limits, the budget and the ledger apply as to any write. Each episode's proposals and decisions go in its
+log, data/<date>_V2/episode_<HHMMSS_mmm>.jsonl. Goals are kept in data/goals.json until removed or replaced.
 
 A session (v2 plan, 11-06):
-  pre_shift(entered)            the policy's envelope beside the live values and what the operator enters (R10, R16)
+  pre_shift(entered)            the policy's envelope beside the live values and what the operator enters
   step(background, streak)      readings, as session.step(), remembered here with the writes sent around them
   record_goal("A")              the mean of the last GOAL_READINGS valid readings, with no write between them
   actuate.arm("name"), actuate.move_l1() / move_l2()   detune, inside the budget
   use_goal("A")                 an episode on the latest reading, with no history, as training's reset
-  use_goal("A", controller="es")   the same with extremum seeking proposing in the policy's place (es.py, R17)
-  use_goal("A", controller="none") the same proposing no move: a run() of it records the drift alone (R17's trials)
+  use_goal("A", controller="es")   the same with extremum seeking proposing in the policy's place (es.py)
+  use_goal("A", controller="none") the same proposing no move: a run() of it records the drift alone
   use_goal("A", controller="simplex")   the same with Nelder-Mead proposing (simplex.py, ops 12-01): a move may take
                                 several writes
   remove_goal("A")              a goal that no longer applies
   cycle(background, streak)     step(), propose(), and when armed a y/N prompt: y applies, anything else declines
-  run(background, streak, schedule)   closed loop (R8): cycles applied without asking until a stop; unarmed, a
+  run(background, streak, schedule)   closed loop: cycles applied without asking until a stop; unarmed, a
                                 watch: proposals logged, nothing written (12-01)
   end_episode(); actuate.undo_all() or keep; actuate.disarm()
 
@@ -24,9 +24,9 @@ bookkeeping (controller.py): a declined, expired, unanswered or shadow proposal 
 L2: the multiknob delta, not written below MIN_L2_MOVE and then 0). A proposal is clipped to the session's budget, as
 training's knob window clipped actions. An invalid reading gets no proposal and the episode doesn't advance (a hold).
 A reading with the witness ahead of the drive (negative spacing) is held too: the policy was trained only with it
-trailing (R4). After ALERT_HOLDS holds in a row with a beam-state fault (the beam itself unreadable, not the
-acquisition) it alerts, and the operator decides; nothing is undone (R3). Goals outside the policy's trained ranges are
-recorded with a warning (R5). Each proposal logs the time since the reading the episode last advanced on (R9). After
+trailing. After ALERT_HOLDS holds in a row with a beam-state fault (the beam itself unreadable, not the
+acquisition) it alerts, and the operator decides; nothing is undone. Goals outside the policy's trained ranges are
+recorded with a warning. Each proposal logs the time since the reading the episode last advanced on. After
 the policy's episode length the episode restarts on the same goal.
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ EXPIRE_S = 60.0         # a proposal can be applied for this long after it is ma
 MIN_L2_MOVE = 0.02      # deg: a smaller L2 change isn't written (under the multiknob's readback tolerance it would
                         # look "not applied" and disarm)
 KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
-ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert (R3)
+ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
                         # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults.
                         # A hold is a beam-state hold only if every acquisition check passed: with no frames of a
@@ -76,7 +76,7 @@ def policy() -> controller.Policy:
 
 
 def pre_shift(entered: dict) -> dict:
-    """R10, R16: the policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
+    """The policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
     checklist, saved as the session's record (data/<date>_V2/session_<HHMMSS>.json) and printed one line per item.
     Reads once: the TCAV amplitude, each magnet against TEST_15668's value (the 04-15 state the optics draws are about),
     each sextupole mover's pot readback against the trained offset, 2 s of camera frames for the beam rate, and the free
@@ -137,7 +137,7 @@ def step(background, streak_um_per_deg: float, seconds: float = 15, cut_polarity
 
 
 def checks(reading: session.Reading) -> dict:
-    """The reading's checks (session.step's), and the witness trailing (spacing > 0) when there is a reading (R4)."""
+    """The reading's checks (session.step's), and the witness trailing (spacing > 0) when there is a reading."""
     r = reading.record
     return {**r["checks"], **({"witness trailing": r["reading"]["spacing_um"] > 0} if r["reading"] else {})}
 
@@ -185,7 +185,7 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     whether an old goal still applies is the operator's call. Manual moves are refused until end_episode(); a running
     episode ends first. Returns the episode log's first line.
 
-    controller="es": extremum seeking proposes instead (R17, es.py), in the session's budget box with es.SETTINGS,
+    controller="es": extremum seeking proposes instead (es.py), in the session's budget box with es.SETTINGS,
     which the log's first line records; the rest (goals, clips, holds, decisions, logs, run()) is the same.
     controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
     trial of the December comparison, run and logged as the other two (Ryan 11-28).
@@ -266,7 +266,7 @@ def propose() -> dict | None:
     if latest["values"] is None:
         return _hold(e, latest)
     e["beam_holds"] = 0
-    period = None                       # since the reading the episode last advanced on (R9)
+    period = None                       # since the reading the episode last advanced on
     if latest is e["reading"]:
         if e["proposed"]:
             raise RuntimeError("already proposed on this reading: step() first")
@@ -319,7 +319,7 @@ def apply(unattended: bool = False) -> dict:
     proposal longer than one write is made in the fewest equal writes within the session's step, all under its number.
     Refused if it has been decided, expired (EXPIRE_S) or a newer reading taken, or if not armed. A failed write ends
     the episode (actuate disarms); the decision records what was written. Ctrl-C meanwhile waits until the writes are
-    made, checked and the decision recorded (R8)."""
+    made, checked and the decision recorded."""
     p = _undecided()
     if not actuate.state()["armed"]:
         raise RuntimeError("not armed: the proposal stays undecided (shadow)")
@@ -366,7 +366,7 @@ def cycle(background, streak_um_per_deg: float, seconds: float = 15, cut_polarit
 
 def run(background, streak_um_per_deg: float, schedule: list | None = None, seconds: float = 15,
         cut_polarity: str = "+", minutes: float | None = None, retries: int | None = 0) -> str:
-    """Closed loop (R8): cycles (step(), propose(), apply()) without asking, until a stop: a hold (the R3 alert among
+    """Closed loop: cycles (step(), propose(), apply()) without asking, until a stop: a hold (the beam alert among
     them), a failed write, a proposal clipped to 0 on both controls (the budget used up), the end of the schedule, the
     time limit, or Ctrl-C (a write in flight finishes first). Needs the running episode. `schedule`: [(goal name,
     n), ...]: each goal for n proposals, then the next takes over mid-episode as training's goal changes did
@@ -375,9 +375,10 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
 
     Unarmed it is a watch (12-01: the hold with ops' bunch-length feedbacks on, when arm() refuses): the same steps,
     proposals (shadow, nothing written), holds, stops and logs. `minutes`: stop before a step that would begin after
-    this long. `retries` (the plan's, 12-01): holds don't stop it until more than this many in a row, or the R3 alert
-    (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before; None, only the R3 alert does. A step that
-    raises one of ACQUISITION_ERRORS (12-02) is an acquisition hold like any other: logged, counted, retried."""
+    this long. `retries` (the plan's, 12-01): holds don't stop it until more than this many in a row, or the beam
+    alert (ALERT_HOLDS beam-state holds in a row); 0 stops at the first, as before; None, only the beam alert does. A
+    step that raises one of ACQUISITION_ERRORS (12-02) is an acquisition hold like any other: logged, counted,
+    retried."""
     e = _running()
     armed = actuate.state()["armed"]
     plan = [(name, int(n)) for name, n in (schedule or [])]
@@ -407,7 +408,7 @@ def run(background, streak_um_per_deg: float, schedule: list | None = None, seco
             if p is None:
                 held += 1
                 if e["beam_holds"] >= ALERT_HOLDS:
-                    stop = "the R3 alert"
+                    stop = "the beam alert"
                 elif retries is not None and held > retries:
                     stop = "a hold" if not retries else f"{held} holds in a row"
                 continue
@@ -447,7 +448,7 @@ def state() -> dict:
 def _hold(e: dict, latest: dict) -> None:
     """A held reading: no proposal, and the episode doesn't advance. Logged with its failed checks; one that says the
     beam itself is unreadable, with every acquisition check passed, counts towards the alert (a valid reading resets
-    the count), at ALERT_HOLDS (R3)."""
+    the count), at ALERT_HOLDS."""
     failed = [check for check, ok in checks(latest["reading"]).items() if not ok]
     acquisition = [check for check in failed if not check.startswith(BEAM_STATE)]
     beam = [] if acquisition else [check for check in failed if check.startswith(BEAM_STATE)]
@@ -466,7 +467,7 @@ def _hold(e: dict, latest: dict) -> None:
 
 
 def _outside(goal: dict) -> list[str]:
-    """Where the goal lies outside the policy's trained goal ranges (its envelope), and by how much (R5)."""
+    """Where the goal lies outside the policy's trained goal ranges (its envelope), and by how much."""
     envelope = policy().manifest.get("envelope", {})
     out = []
     for key, span in (("bunch_spacing", "spacing_goal_m"), ("drive_sigma_z", "drive_sigma_z_goal_m")):

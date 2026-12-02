@@ -1,12 +1,12 @@
 """Writes to the machine (v2). The only module that writes: tests/test_read_only.py forbids write calls everywhere
 else, and here allows them only in put_preq() and turn_knob().
 
-W1  arm(), disarm(), move_l1(), move_l2(), undo_all(), state(); pvaccess_version() for the session's record
-P1b episode, for advise.py: manual moves are refused while an episode runs (its moves come from
-    advise.apply(), with the proposal's number in the ledger), and answering a proposal counts as activity
-R8  held_interrupt(): Ctrl-C during a write is held until the write and its readback check finish
-    arm(..., external=["L1"]) (12-01): for the hold under a slow detune, ops may move L1's PREQs while we write; their
-    changes are logged and accepted, not refused, and undo_all() reverses only our own moves
+- arm(), disarm(), move_l1(), move_l2(), undo_all(), state(); pvaccess_version() for the session's record
+- episode, for advise.py: manual moves are refused while an episode runs (its moves come from advise.apply(), with
+  the proposal's number in the ledger)
+- held_interrupt(): Ctrl-C during a write is held until the write and its readback check finish
+- arm(..., external=["L1"]) (12-01): for the hold under a slow detune, ops may move L1's PREQs while we write; their
+  changes are logged and accepted, not refused, and undo_all() reverses only our own moves
 
 What can be written is in pvs: the two L1 phase setpoints (PREQ, absolute) and the L2 phase multiknob (a delta), each
 write at most one policy action, and the net move per armed session within a budget. Nothing is written before arm(),
@@ -215,7 +215,7 @@ def last_write() -> dict | None:
 @contextlib.contextmanager
 def held_interrupt():
     """Ctrl-C inside the block is held until the block ends, then raised: a write and its readback check always finish
-    and are logged (R8, Ryan 11-26). Nested blocks hold to the outermost; an exception raised in the block wins."""
+    and are logged (Ryan 11-26). Nested blocks hold to the outermost; an exception raised in the block wins."""
     global _holding
     if _holding or threading.current_thread() is not threading.main_thread():     # signals reach the main thread only
         yield

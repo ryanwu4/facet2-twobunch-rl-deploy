@@ -1,4 +1,4 @@
-"""S0: check_env() reports the session's environment without touching Channel Access; records save as JSON."""
+"""check_env() reports the session's environment without touching Channel Access; records save as JSON."""
 import json
 import re
 import subprocess

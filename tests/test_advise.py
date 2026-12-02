@@ -1,4 +1,4 @@
-"""P1b: advise.py. Goals, episodes and proposals with stand-in readings (session.step replaced), checked against
+"""Advise.py. Goals, episodes and proposals with stand-in readings (session.step replaced), checked against
 controller.py's bookkeeping; apply() and cycle() through actuate on the soft IOC and the stand-in multiknob service;
 and a proposal from a real step() on the soft IOC replaying a two-bunch DAQ step."""
 import itertools
@@ -130,7 +130,7 @@ def test_shadow_episode_follows_training_bookkeeping(monkeypatch):
 
 def test_reversed_bunches_are_held(monkeypatch, capsys):
     """A valid reading with negative spacing (the witness ahead, or a wrong streak sign) is held as a beam-state fault
-    and doesn't count for a goal (R4)."""
+    and doesn't count for a goal."""
     start(monkeypatch, fake(-150.0))
     advise.step(None, 1100.0)
     assert advise.checks(advise._readings[-1]["reading"])["witness trailing"] is False
@@ -141,7 +141,7 @@ def test_reversed_bunches_are_held(monkeypatch, capsys):
 
 def test_alert_after_beam_state_holds(monkeypatch, capsys):
     """Holds with a beam-state fault count towards the alert; acquisition faults neither count nor reset it; a valid
-    reading resets it. The alert prints once, at ALERT_HOLDS, and is logged with the net move (R3)."""
+    reading resets it. The alert prints once, at ALERT_HOLDS, and is logged with the net move."""
     start(monkeypatch, fake(valid=False), fake(valid=False, failed="+ frames >= 15"), fake(valid=False),
           fake(valid=False), fake(valid=False), fake(), fake(valid=False))
     advise.propose()
@@ -181,7 +181,7 @@ def test_goal_outside_training_is_recorded_with_a_warning(monkeypatch, capsys):
 
 def test_period_is_logged_and_flagged(monkeypatch, capsys):
     """Each proposal logs the time since the reading the episode last advanced on, flagged over the trained 45 s
-    (R9)."""
+   ."""
     start(monkeypatch, fake())
     first = advise.propose()
     advise.step(None, 1100.0)
@@ -390,13 +390,13 @@ def test_run_unarmed_is_a_watch(monkeypatch, capsys):
 
 def test_run_retries_holds(monkeypatch):
     """retries (the plan's): acquisition holds are retried, up to `retries` in a row, then it stops; beam-state holds
-    stop at the R3 alert (ALERT_HOLDS in a row) whatever the retries; a valid reading in between resets both."""
+    stop at the beam alert (ALERT_HOLDS in a row) whatever the retries; a valid reading in between resets both."""
     acq = dict(valid=False, failed="+ frames >= 15")
     start(monkeypatch, fake(**acq), fake(**acq), fake(), fake(**acq), fake(**acq), fake(**acq),
           fake(valid=False), fake(valid=False), fake(valid=False))
     assert advise.run(None, 1100.0, retries=2) == "3 holds in a row"
     assert advise._episode["n"] == 1
-    assert advise.run(None, 1100.0, retries=5) == "the R3 alert"
+    assert advise.run(None, 1100.0, retries=5) == "the beam alert"
 
 
 def test_run_holds_on_a_step_that_raises(monkeypatch, capsys):
@@ -484,7 +484,7 @@ def test_ctrl_c_during_a_write_waits_for_it(armed, monkeypatch):     # noqa: F81
 
 @needs_daq
 def test_pre_shift_record(replay, capsys):
-    """pre_shift() (R10, R16) on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the movers' pot
+    """pre_shift() on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the movers' pot
     readbacks against the trained offset, the beam rate from the frames, entered values checked against the envelope
     where it has a range and recorded as given."""
     replay("roi")

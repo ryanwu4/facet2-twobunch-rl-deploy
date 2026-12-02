@@ -10,7 +10,7 @@ strings advise's and actuate's calls together: the same steps, goals, episodes, 
 Each trial is a line in the day's plan log (data/<date>_V2/plan_<HHMMSS>.jsonl, one per kernel): what was run, its
 episode log, why it stopped. Holds (no reading, or an unreadable one) are retried: RETRIES in a row in a block, and in a
 hold or a watch until its time limit (12-02: beam trips outlast a few steps). A trial that ends with the budget used up
-on both controls is a result, not a stop. Any other stop (the R3 alert, too many holds, an error) stops the plan:
+on both controls is a result, not a stop. Any other stop (the beam alert, too many holds, an error) stops the plan:
 armed, it undoes the session's writes and disarms, then raises with what to do next; after a failed write actuate has
 disarmed already and nothing more is written. Ctrl-C stops it where it is (a write in flight finishes first):
 undo_all() or keep is the crew's call.
@@ -92,8 +92,8 @@ def watch(background, streak_um_per_deg: float, goal: str = "A", controller: str
     `goal` logged for `minutes`, nothing written. Refuses while armed (it would write against the feedbacks). Returns
     its plan-log line."""
     if actuate.state()["armed"]:
-        raise RuntimeError("watch() runs disarmed: actuate.undo_all() (or keep), then actuate.disarm(), before ops turn "
-                           "their feedbacks on")
+        raise RuntimeError("watch() runs disarmed: actuate.undo_all() (or keep), then actuate.disarm(), before ops "
+                           "turn their feedbacks on")
     return _hold("watch", background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity)
 
 

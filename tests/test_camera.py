@@ -1,4 +1,4 @@
-"""S1: camera frames and pulse IDs. The soft IOC and the DAQ frames are in conftest.py."""
+"""Camera frames and pulse IDs. The soft IOC and the DAQ frames are in conftest.py."""
 import json
 
 import numpy as np
@@ -49,7 +49,7 @@ def test_capture_test(replay, tmp_path, monkeypatch):
 
 def test_capture_fraction_at_any_beam_rate(tmp_path, monkeypatch):
     """The capture fraction counts frames against the beam rate's pulse-ID step (the commonest), not 10 Hz's: 5 Hz with
-    one frame missed reads 9 of 10 (R11; on 11-05 it read 0.505 at 5 Hz with none lost)."""
+    one frame missed reads 9 of 10 (on 11-05 it read 0.505 at 5 Hz with none lost)."""
     monkeypatch.setattr(session, "DATA", tmp_path)
     ids = [72 * i for i in range(10) if i != 4]
     frames = [machine.Frame(p, 0.2 * i, 0.2 * i, np.zeros(4, "int16")) for i, p in enumerate(ids)]

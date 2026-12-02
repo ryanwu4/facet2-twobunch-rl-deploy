@@ -1,4 +1,4 @@
-"""W1: the write path (actuate.py), on the soft IOC and the stand-in multiknob service (mkb_server.py). They run only
+"""The write path (actuate.py), on the soft IOC and the stand-in multiknob service (mkb_server.py). They run only
 where the soft IOC's DAQ data are (conftest.py).
 
 The soft IOC serves the PREQs as stand-ins that change with every frame it publishes, like the feedback that writes the
@@ -219,7 +219,7 @@ def test_one_multiknob_connection_per_session(armed, monkeypatch):
 
 @needs_daq
 def test_staircase(armed, monkeypatch):
-    """W2's staircase on L1 with a 0.5 deg budget: two steps up, the third refused, two back down."""
+    """The write session's staircase on L1 with a 0.5 deg budget: two steps up, the third refused, two back down."""
     start, ledger, _ = armed
     actuate.disarm()
     actuate.arm("test", budget={"L1": 0.5})

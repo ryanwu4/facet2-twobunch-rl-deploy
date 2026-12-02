@@ -1,13 +1,13 @@
 """Plots. They draw only values computed by screen.py.
 
-S2  geometry(): a full frame as the ops display orients it, with the hand crop outlined
-S3  background(): a background and its brightest frame; peek(): one frame through the processing, with its energy
-    cut and band statistics
-S5  step(): one step's median frames, each frame's drive-witness offset, and the TCAV readbacks and tags; S6, S7 add
-    the L1 phase readbacks and setpoints and the L2 subbooster phase setpoints during the step, and the other L1 and
-    L2 PVs as text; S8 the BC11 and BC14 bunch-length signals, and the other bunch-length and drift PVs as text
-S6  phases(): each PV of phases_test() or drift_test() (S8) against time
-S9  strip(): the frames of peek_strip() as small processed images with their tags, and each + and - frame's x_d - x_w
+- geometry(): a full frame as the ops display orients it, with the hand crop outlined
+- background(): a background and its brightest frame; peek(): one frame through the processing, with its energy cut
+  and band statistics
+- step(): one step's median frames, each frame's drive-witness offset, and the TCAV readbacks and tags; the L1 phase
+  readbacks and setpoints and the L2 subbooster phase setpoints during the step, and the other L1 and L2 PVs as text;
+  the BC11 and BC14 bunch-length signals, and the other bunch-length and drift PVs as text
+- phases(): each PV of phases_test() or drift_test() against time
+- strip(): the frames of peek_strip() as small processed images with their tags, and each + and - frame's x_d - x_w
 """
 from __future__ import annotations
 
@@ -283,7 +283,7 @@ def changed(summary: dict) -> str:
 
 
 def phases(updates: list, names: list[str], start: float, seconds: float):
-    """S6, S7, S8 (session.monitor_test): every update of each PV in `names` against time from `start`, one panel per
+    """For session.monitor_test: every update of each PV in `names` against time from `start`, one panel per
     kind of PV (the part of the name after the last colon). An update from before `start` (a monitor's first update is
     the PV's current value) is drawn at 0; exact zeros (BSA dropouts) are off the axis, NaN isn't drawn."""
     kinds = {}
@@ -309,7 +309,7 @@ def phases(updates: list, names: list[str], start: float, seconds: float):
 
 def strip(processed: list, tags, stats: list, t: list, x: np.ndarray, title: str = "", columns: int = 8,
           most: int = 24):
-    """S9 (session.peek_strip): the newest `most` frames, processed, as small images in `columns` columns, each titled
+    """For session.peek_strip: the newest `most` frames, processed, as small images in `columns` columns, each titled
     with its tag and with its own cut if it has one; below, each + and - frame's x_d - x_w against time `t` (s), the
     frames without a cut left out. x in mm."""
     shown = list(range(len(processed)))[-most:]

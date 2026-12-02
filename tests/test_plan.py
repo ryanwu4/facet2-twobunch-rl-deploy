@@ -50,10 +50,10 @@ def test_block(armed, monkeypatch):     # noqa: F811
 
 @needs_daq
 def test_block_stop_undoes_and_disarms(armed, monkeypatch):     # noqa: F811
-    """Three unreadable steps in a trial (the R3 alert): the plan undoes the session's writes, disarms and raises."""
+    """Three unreadable steps in a trial (the beam alert): the plan undoes the session's writes, disarms and raises."""
     start, _, _ = armed
     feed(monkeypatch, *[fake(150.0) for _ in range(4)], *[fake(valid=False) for _ in range(3)])
-    with pytest.raises(RuntimeError, match="plan stopped: the R3 alert.*undone, back to the arm point; disarmed"):
+    with pytest.raises(RuntimeError, match="plan stopped: the beam alert.*undone, back to the arm point; disarmed"):
         plan.block(None, 1100.0, seed=1)
     assert not actuate.state()["armed"] and advise.state() == {"episode": None}
     for name in SETPOINTS:

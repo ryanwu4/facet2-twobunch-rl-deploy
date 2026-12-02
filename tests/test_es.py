@@ -1,4 +1,4 @@
-"""R17: es.py, extremum seeking in the MBRL policy's place: its update against Xopt 2.7's ExtremumSeekingGenerator, its
+"""Es.py, extremum seeking in the MBRL policy's place: its update against Xopt 2.7's ExtremumSeekingGenerator, its
 bookkeeping, a toy beam it settles on, and a closed-loop run through advise on the soft IOC."""
 import json
 

@@ -1,4 +1,4 @@
-"""R17: extremum seeking (ES), the online optimizer the MBRL policy is compared with on the machine (Ryan 11-27). It has
+"""Extremum seeking (ES), the online optimizer the MBRL policy is compared with on the machine (Ryan 11-27). It has
 controller.Policy's and controller.Episode's interface, so advise runs it through the same goals, proposals, clips,
 holds, decisions, logs and run() (use_goal(name, controller="es")), and twobunch-s2e-rl's deploy simulation runs it
 through the same loop as the MBRL policy.

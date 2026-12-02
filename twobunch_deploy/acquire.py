@@ -1,6 +1,6 @@
-"""Frames for one measurement step (S4): every DTOTR2 frame of a capture with the TCAV amplitude and phase readbacks of
+"""Frames for one measurement step: every DTOTR2 frame of a capture with the TCAV amplitude and phase readbacks of
 its pulse, each frame tagged off / + / -, and the + and - frames right after each polarity window began marked to
-drop. S6, S7, S8: every update of the L1, L2, bunch-length and drift PVs during the same capture, and a summary of
+drop. Every update of the L1, L2, bunch-length, drift and beam PVs during the same capture, and a summary of
 each.
 
 The tags are Yiheng Ye's classify_tcav_shots (xtcav.py, after D. Storey's plot_TCAV.m), which the deployed analysis
@@ -26,8 +26,8 @@ PHASE_TOL = 1.0         # deg: + frames are within this of +90, - frames of -90
 OFF_DIP = 0.5           # MV: off frames are more than this below the mean amplitude of the + and - frames
 NEITHER_RUN = 5         # frames: a run of at least this many frames tagged neither ends a polarity window (dropped)
 SENTINEL = -10000.0     # an SCP readback's "no reading" (the LI12-14 subbooster and LI14 klystron PHAS, 11-05)
-# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs (S6, S7), the bunch-length and
-# drift PVs (S8) and the beam PVs (R16)
+# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs, the bunch-length and
+# drift PVs and the beam PVs
 MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM]
 
 
@@ -71,7 +71,7 @@ def readback(frames: list, updates: list, name: str) -> np.ndarray:
 
 
 def summarise(updates: list, name: str) -> dict:
-    """The updates of the PV `name` during a capture (S6, S7, S8): how many, the median of the finite ones other than
+    """The updates of the PV `name` during a capture: how many, the median of the finite ones other than
     the SENTINEL (None if none is), the first (the PV's value when the capture began: a monitor's first update is the
     current value) and the last (None if NaN), and how many read exactly 0, how many NaN and how many the SENTINEL. A
     BSA PV reads 0 for a missed shot (TEST_15668's FAST_PACT on 0.6-0.8% of them, which barely move a median), and the

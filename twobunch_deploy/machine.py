@@ -1,10 +1,10 @@
 """Channel Access reads through pyepics. v1 is read-only: this module only ever reads.
 
-S1  frames(): every DTOTR2 frame published during a capture, with its pulse ID
-S2  get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
-    gain, pixel size, and where its array comes from and its size
-S4  updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
-S8  describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
+- frames(): every DTOTR2 frame published during a capture, with its pulse ID
+- get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
+  gain, pixel size, and where its array comes from and its size
+- updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
+- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class Frame(NamedTuple):
     pulse_id: int       # timestamp nanoseconds & 0x1ffff
     timestamp: float    # EPICS timestamp of the frame, POSIX seconds
     received: float     # when the callback got it, POSIX seconds on this host
-    data: np.ndarray    # the raw flat array as published; S2 reshapes and orients it
+    data: np.ndarray    # the raw flat array as published; screen.trained_frame reshapes and orients it
 
 
 class Update(NamedTuple):

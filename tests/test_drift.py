@@ -1,4 +1,4 @@
-"""S8: the bunch-length and drift PVs, monitored during each step's capture and by drift_test(), and the magnets, read
+"""The bunch-length and drift PVs, monitored during each step's capture and by drift_test(), and the magnets, read
 at each step and by optics_test().
 
 The synthetic tests run everywhere; the session tests on the soft IOC only where its DAQ data are (conftest.py).
@@ -85,7 +85,7 @@ def test_optics_test(replay, tmp_path, monkeypatch):
 
 @needs_daq
 def test_pv_log_beside_a_monitor(replay, tmp_path, monkeypatch):
-    """The optional PV log (R16) runs beside another monitor of the same PVs, as during a step: that monitor gets every
+    """The optional PV log runs beside another monitor of the same PVs, as during a step: that monitor gets every
     shot as without the log, the log has them too, and it starts a new file every file_s."""
     monkeypatch.setattr(session, "DATA", tmp_path)
     name = list(pvs.BLEN)[1]                         # BC11's
@@ -105,7 +105,7 @@ def test_pv_log_beside_a_monitor(replay, tmp_path, monkeypatch):
 
 @needs_daq
 def test_pv_log_default_names(replay, tmp_path, monkeypatch):
-    """Started without names, the PV log records the L1 and L2 phase, bunch-length, beam (R16, 11-27) and TCAV PVs."""
+    """Started without names, the PV log records the L1 and L2 phase, bunch-length, beam (11-27) and TCAV PVs."""
     monkeypatch.setattr(session, "DATA", tmp_path)
     replay("roi")
     session.start_pv_log()
