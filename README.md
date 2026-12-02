@@ -67,10 +67,11 @@ Uses the ACR production Python environment as it is; nothing is installed. Get t
 ```
 tmux new -s twobunch
 # activate the ACR production Python environment
+export TWOBUNCH_DATA=/u1/facet/physics/data/twobunch_rl
 jupyter notebook --no-browser --port=<fixed port>
 ```
 
-Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records go to `data/` (git-ignored).
+Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records, the armed-session lock, the ledgers and the goals go to `$TWOBUNCH_DATA` (`check_env()` shows it), or to the repo's `data/` (git-ignored) when it is unset. On srv01 it is the shared area: the host's own disk has 4–8 GB free, and two days of steps take 15–40 GB. Set it before Jupyter starts, so every kernel uses the same lock.
 
 ## License
 

@@ -1,4 +1,4 @@
-"""Calls the notebooks make. S0: where and with what a session runs, and saving records under data/.
+"""Calls the notebooks make. S0: where and with what a session runs, and saving records under DATA.
 S1: capture_test() of the camera frames and pulse IDs. S2: geometry_test() of the camera settings and the
 hand crop. S3: backgrounds (take_background, pedestal, load_background), peek() and processing_test().
 S4: tcav_test() of the TCAV readbacks and tags; peek() shows the newest frame's tag. S5: step(). S6, S7: phases_test()
@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parents[1]
-DATA = REPO / "data"
+# Where every record goes, the armed-session lock, the ledgers and the goals among them: the repo's data/, or
+# TWOBUNCH_DATA when it is set. On srv01 it is set before Jupyter starts, so every kernel shares one directory: the
+# shared area /u1/facet/physics/data/twobunch_rl, since srv01's own disk has 4-8 GB free and two days of steps take
+# 15-40 GB (ops, 12-01). The docstrings below say data/ for it.
+DATA = Path(os.environ.get("TWOBUNCH_DATA", REPO / "data"))
 
 # (module the package imports, its distribution name for the version)
 DEPENDENCIES = [("numpy", "numpy"), ("scipy", "scipy"), ("matplotlib", "matplotlib"), ("epics", "pyepics")]
@@ -40,7 +44,8 @@ PULSES_PER_SECOND = 360
 
 
 def check_env() -> dict:
-    """Host, user, Python, package versions and EPICS settings of this session, and the code it runs.
+    """Host, user, Python, package versions and EPICS settings of this session, the code it runs and where its
+    records go (DATA).
 
     Imports the runtime dependencies (importing pyepics loads no Channel Access library) and reads no PV.
     """
@@ -48,7 +53,7 @@ def check_env() -> dict:
     env = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "host": socket.gethostname(),
            "user": getpass.getuser(), "python": sys.version.split()[0], "executable": sys.executable,
            "platform": platform.platform(), "git_commit": git_commit(), "code_sha256": code_sha256(),
-           "epics_env": epics_env, "packages": {}, "import_errors": {}}
+           "epics_env": epics_env, "data": str(DATA), "packages": {}, "import_errors": {}}
     for module, dist in DEPENDENCIES:
         try:
             importlib.import_module(module)

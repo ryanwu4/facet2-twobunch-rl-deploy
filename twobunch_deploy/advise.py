@@ -73,7 +73,7 @@ def pre_shift(entered: dict) -> dict:
     checklist, saved as the session's record (data/<date>_V2/session_<HHMMSS>.json) and printed one line per item.
     Reads once: the TCAV amplitude, each magnet against TEST_15668's value (the 04-15 state the optics draws are about),
     each sextupole mover's pot readback against the trained offset, 2 s of camera frames for the beam rate, and the free
-    disk under data/. `entered` is what the operator enters, saved
+    disk where the records go (session.DATA). `entered` is what the operator enters, saved
     as given; these keys are checked against the envelope when present: charge_nC, delay_ps, budget and step_scale
     ({"L1": .., "L2": ..}). Other keys (the TCAV calibration and its sign, the cut polarity, ops' pulse lengths, the
     feedback states) are recorded only. Nothing here refuses: the operator ticks the checklist."""
@@ -88,7 +88,7 @@ def pre_shift(entered: dict) -> dict:
     session.DATA.mkdir(parents=True, exist_ok=True)
     rows = [("TCAV amplitude, MV", envelope.get("tcav_MV"), None if tcav is None else tcav["value"]),
             ("beam rate, Hz (capture 15 s at 10 Hz, 30 s at 5 Hz)", None, rate),
-            ("free disk under data/, GB (5-10 MB a step)", None, shutil.disk_usage(session.DATA).free / 1e9)]
+            ("free disk for records, GB (5-10 MB a step)", None, shutil.disk_usage(session.DATA).free / 1e9)]
     for name, m in magnets.items():
         label = pvs.MAGNETS[name].split(" supply")[0]
         frac = envelope.get("ff_quad_fraction", {}).get(label, envelope.get("sextupole_fraction")
