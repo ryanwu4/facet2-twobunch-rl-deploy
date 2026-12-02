@@ -353,10 +353,10 @@ class Machine:
             value = self.feedback_hold - (self.beam.drift[0] + self.beam.wander[0]) + 0.02 * r.standard_normal()
             for name in pvs.L1_SETPOINTS:
                 await self._write(name, value, t)
-        if self.ops["l2_feedback"] == "on" and due("l2_feedback", 3.0):
+        if self.ops["l2_feedback"] == "on" and due("l2_feedback", 3.0):  # holds BC14: cancels half the L2 drift
             delta = -0.5 * (self.beam.drift[1] + self.beam.wander[1]) / 0.85 + 0.02 * r.standard_normal()
             for name in pvs.MULTIKNOB_MOVES:
-                self.sbst[name] += delta
+                self.sbst[name] = self.l2_feedback_hold[name] + delta
                 self.post_at[name] = self.time + float(r.uniform(0.3, 1.2))
         for what in ("l1_ramp", "l2_klystron_ramp"):             # ops detuning slowly
             if self.ops[what] and due(what, 2.0):
@@ -519,6 +519,8 @@ class Machine:
                 self.feedback_hold = float(np.mean([self.pvdb[n].value for n in pvs.L1_SETPOINTS]))
         elif what == "l2_feedback":
             self.ops[what] = _onoff(value)
+            if self.ops[what] == "on":
+                self.l2_feedback_hold = {n: self.sbst[n] for n in pvs.MULTIKNOB_MOVES}
         elif what == "tcav":
             self.toggler.set_mode(value)
             self.ops[what] = value
