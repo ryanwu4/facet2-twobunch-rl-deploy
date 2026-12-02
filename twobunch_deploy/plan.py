@@ -54,6 +54,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
     size = rng.uniform()
     detune = {k: float(rng.choice([-1, 1]) * (lo + size * (hi - lo))) for k, (lo, hi) in DETUNE.items()}
     order = [str(c) for c in rng.permutation(list(controllers))]
+    block_id = datetime.datetime.now().isoformat(timespec="seconds")   # the block's trials share it (monitor.py)
     _record_goal(background, streak_um_per_deg, goal, seconds, cut_polarity)
     print(f"block on goal {goal}: detune L1 {detune['L1']:+.3f}, L2 {detune['L2']:+.3f} deg; order {order}")
     done = []
@@ -68,7 +69,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
             log = str(advise._episode["log"])
             stop = advise.run(background, streak_um_per_deg, schedule=[(goal, PROPOSALS)], seconds=seconds,
                               cut_polarity=cut_polarity, retries=RETRIES)
-            done.append(_trial("return", goal, controller, log, stop, detune=detune, order=order))
+            done.append(_trial("return", goal, controller, log, stop, detune=detune, order=order, block=block_id))
             advise.end_episode()
             _check(stop, ("the end of the schedule", BUDGET_USED))
             actuate.undo_all()
