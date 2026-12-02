@@ -21,7 +21,7 @@ Then pick the kernel *Two-bunch flight sim* (Kernel → Change kernel). For the 
 | Call | What it does |
 |---|---|
 | `sim.start(state, speed, drift, mismatch)` | start the machine (or use the running one); `state` E331, E300 or golden; `speed` "fast" or "real"; `drift` quiet, nominal, stressed, none |
-| `sim.ops(what, value)` | what ops would do: feedbacks on/off, TCAV toggling/off/parked, beam off for a background, someone moving L1 or L2, the drift, jumps |
+| `sim.ops(what, value)` | what ops would do: feedbacks on/off, TCAV toggling/off/parked, beam off for a background, someone moving L1 or L2, a slow detune (`l1_ramp` through the PREQs, `l2_klystron_ramp` one L2 klystron), the drift, jumps |
 | `sim.fault(name, **args)`, `sim.clear()` | something going wrong, until cleared |
 | `sim.later(seconds, kind, name, ...)` | an ops action or fault after some machine time (mid-capture, mid-run) |
 | `sim.ready(recentre=False)` | back to how ops hand it over; `recentre=True` also retunes the beam to where the sim started (the drift so far undone) |
@@ -41,6 +41,8 @@ The machine runs in its own process and outlives a kernel restart, until `sim.st
 | Frames | two energy bands, streaked ±S·z by the TCAV polarity, tilted by a chirp, with the row distortion, dark level, read noise and hot pixels; rendered so the package's analysis reads the model's values back (within ~3 µm) | TEST_15668's frames (`camera.py`, `server.py` calibration) |
 | TCAV | the toggler (off 2 s, −90° 4 s, off 2 s, +90° 4 s), the readback dip and phase slew in the off windows | `ryan_loney_xtcav_toggler.py`, TEST_15668 (`tcav.py`) |
 | Feedbacks | PREQ (BC11) and the LI12–14 trim, when ops turn them on: they write the setpoints to cancel the drift | `sim.ops` |
+
+The guided notebook's *Beamtime changes (12-01)* part rehearses what the 12-01 ops meeting added: simplex, the watch with the feedbacks on, holds under an L1 PREQ or one-klystron L2 detune (`arm(..., external=["L1"])`), and the crew's `plan.block()` and `plan.hold()`, including a stop.
 
 Not simulated: the policy's hidden machine states beyond the three in the map, losses, the injector, real camera artefacts beyond noise and hot pixels, and anything the package doesn't read.
 

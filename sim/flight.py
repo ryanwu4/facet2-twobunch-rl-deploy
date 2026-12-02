@@ -121,12 +121,13 @@ def console() -> None:
 
 
 def ready(recentre: bool = False) -> dict:
-    """Back to how ops hand the machine over: no faults, feedbacks off, the TCAV toggling, beam on at 10 Hz, the
-    camera's ROI as live; with `recentre`, the beam retuned to where the sim started (the drift so far undone).
+    """Back to how ops hand the machine over: no faults, feedbacks off, no detune ramps, the TCAV toggling, beam on at
+    10 Hz, the camera's ROI as live; with `recentre`, the beam retuned to where the sim started (the drift so far undone).
     The machine state and what was written stay."""
     clear()
     for what, value in (("preq_feedback", "off"), ("l2_feedback", "off"), ("tcav", "toggling"), ("beam", "on"),
-                        ("rate", 10), ("camera_roi", "live")) + ((("recentre", True),) if recentre else ()):
+                        ("rate", 10), ("camera_roi", "live"), ("l1_ramp", 0), ("l2_klystron_ramp", 0)) + (
+                            (("recentre", True),) if recentre else ()):
         ops(what, value)
     return status()
 

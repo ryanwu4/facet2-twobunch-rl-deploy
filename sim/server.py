@@ -89,6 +89,9 @@ OPS = {"preq_feedback": "on/off: the BC11 bunch-length feedback writing PREQ",
        "camera_roi": "'live' restores the ROI",
        "move_l1": "deg: someone moves both PREQs",
        "move_l2": "deg: someone turns the L2 multiknob",
+       "l1_ramp": "deg a minute (machine time): ops detune L1 slowly through both PREQs; 0 stops",
+       "l2_klystron_ramp": "deg a minute of L2's phase: ops detune one L2 klystron (LI13 3) through SCP: the beam and that "
+                           "klystron's phase readback move, the subbooster setpoints don't; 0 stops",
        "movers": "'2026-11-27' (two outside the trained +-0.75 mm) or 'inside'",
        "drift": f"one of {list(model.DRIFT)}",
        "l1_jump": "deg: the beam's L1 phase jumps", "l2_jump": "deg: the beam's L2 phase jumps",
@@ -148,7 +151,9 @@ class Machine:
         self.pulse_id = int(self.rng.integers(PULSE_ID_PERIOD // 36)) * 36
         self.faults: dict[str, dict] = {}
         self.ops = {"preq_feedback": "off", "l2_feedback": "off", "tcav": "toggling", "beam": "on", "rate": 10,
-                    "movers": "inside"}
+                    "movers": "inside", "l1_ramp": 0.0, "l2_klystron_ramp": 0.0}
+        self._ramped: dict[str, float] = {}     # when each ramp last moved
+        self.klystron_ramp = 0.0                # LI13 3's phase moved by the L2 klystron ramp, deg
         self.schedule: list[tuple[float, dict]] = []
         self.commands: queue.Queue = queue.Queue()
         self.pvdb = self._channels()
@@ -353,6 +358,17 @@ class Machine:
             for name in pvs.MULTIKNOB_MOVES:
                 self.sbst[name] += delta
                 self.post_at[name] = self.time + float(r.uniform(0.3, 1.2))
+        for what in ("l1_ramp", "l2_klystron_ramp"):             # ops detuning slowly
+            if self.ops[what] and due(what, 2.0):
+                step = self.ops[what] * (self.time - self._ramped[what]) / 60
+                self._ramped[what] = self.time
+                if what == "l1_ramp":
+                    for name in pvs.L1_SETPOINTS:
+                        await self._write(name, self.pvdb[name].value + step, t)
+                else:                                           # one of ~22 klystrons: its phase moves ~22 x L2's
+                    self.beam.jumps[1] += step
+                    self.klystron_ramp += 22 * step
+                    await self._write("LI13:KLYS:31:PHAS", VALUES["LI13:KLYS:31:PHAS"]["value"] + self.klystron_ramp, t)
         for name in ("LI14:KLYS:41:PDES", "LI14:KLYS:51:PDES"):  # the energy feedback swings them
             if due(name, 2.2):
                 await self._write(name, VALUES[name]["value"] + np.sin(0.7 * self.time + hash(name) % 7), t)
@@ -530,6 +546,9 @@ class Machine:
             self.beam.jump(l1=float(value))
         elif what == "l2_jump":
             self.beam.jump(l2=float(value))
+        elif what in ("l1_ramp", "l2_klystron_ramp"):
+            self.ops[what] = float(value)
+            self._ramped[what] = self.time
         elif what == "recentre":
             for x in (self.beam.drift, self.beam.wander, self.beam.jumps):
                 x[:] = 0.0
