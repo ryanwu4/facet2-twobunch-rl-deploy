@@ -48,7 +48,7 @@ Not simulated: the policy's hidden machine states beyond the three in the map, l
 
 Limits worth knowing:
 
-- The sim's streak calibration is 800 µm/deg at 20 MV, not the 1136 placeholder from S5: at 1136 the synthetic drive bands spread so thin that the deployed noise threshold cut their tails and the analysis couldn't read the model's longer bunches (σz saturated near 90 µm). Readings match the model within about 3 µm in spacing and 4 µm or 8 % in drive σz.
+- The sim's streak calibration is 800 µm/deg at 20 MV, not the 1136 placeholder in the step tests: at 1136 the synthetic drive bands spread so thin that the deployed noise threshold cut their tails and the analysis couldn't read the model's longer bunches (σz saturated near 90 µm). Readings match the model within about 3 µm in spacing and 4 µm or 8 % in drive σz.
 - In fast mode a step takes about 9–10 s of wall time (4 s capture, then the reads, processing and saving), so about 38 s of machine time: inside training's 20–45 s, but the drift moves more per step than at a 20 s cadence.
 - Over an hour of machine time the drift can carry the beam into the model's unreadable band (spacing under 60 µm, or the split flipping): holds and refused goals then are the sim working, not failing. `sim.ready(recentre=True)` or `sim.ops("drift", "quiet")` for calmer practice.
 - The PREQ and L2 feedbacks are simple: on, they cancel the beam-side drift and overwrite any write. The beam-side drift itself is invisible in the klystron readbacks, as assumed for training.
