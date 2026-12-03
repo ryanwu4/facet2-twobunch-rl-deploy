@@ -1,6 +1,6 @@
 # Shift crew: running the two-bunch trials
 
-This is how to keep the two-bunch controller trials running on a shift without Ryan, for instance overnight. You run whole trials from section 8 of `console.ipynb` (*Trials for the shift crew*). The trials only call the console's own functions, so everything they do is recorded as it is when Ryan runs them. Ask Ryan whenever something here doesn't match what you see. The [cheat sheet](#cheat-sheet) at the end has the shift's steps and the calls on one screen.
+This is how to keep the two-bunch controller trials running on a shift without Ryan, for instance overnight. You run whole trials from section 8 of `console.ipynb` (*Trials for the shift crew*); section 11 of the console lists every call. The trials only call the console's own functions, so everything they do is recorded as it is when Ryan runs them. Ask Ryan whenever something here doesn't match what you see. The [cheat sheet](#cheat-sheet) at the end has the shift's steps and the calls on one screen.
 
 ## What runs
 
@@ -53,7 +53,7 @@ Undo or keep the setpoints, then disarm. If keeping, ops reset each feedback's s
 
 ### The shift
 
-In `console.ipynb`: your name and the settings in section 1; the block, holds and watch cells, each with its arm, undo and disarm cells, in section 8; the two cells for a dead kernel in section 9.
+In `console.ipynb`: your name and the settings in section 1; the block, holds and watch cells, each with its arm, undo and disarm cells, in section 8; the two cells for a dead kernel in section 9; every call in section 11.
 
 | To | Run, in order |
 |---|---|
@@ -87,3 +87,5 @@ A step takes 20–30 s at 10 Hz (about twice at 5 Hz), a block about 45 min (thr
 | `plan.hold(..., "A", controller)` (the holds cell) | One controller keeping the beam on goal `A` for 30 min. Nothing is undone at the end. Refuses unarmed |
 | `plan.watch(...)` (the watch cell) | The same 30 min disarmed, proposing and logging without writing. Refuses armed |
 | Interrupt the kernel (■, or Kernel → Interrupt) | Stops the running cell where it is; a write in progress finishes first. Nothing is undone or disarmed. Never Ctrl-C in the tmux window |
+
+The full list, with the calls of Ryan's day and where each record goes, is section 11 of the console.
