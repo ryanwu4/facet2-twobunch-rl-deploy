@@ -33,9 +33,11 @@ CONTROLLERS = ("mbrl", "es", "simplex", "none")
 COLOURS = {"mbrl": "C0", "es": "C3", "simplex": "C2", "none": "0.45"}
 PANELS = {"spacing": "spacing error (um)", "sigma_z": "drive sigma_z error (um)", "cost": "goal cost",
           "L1": "net L1 move (deg)", "L2": "net L2 move (deg)"}
-# The deploy simulation's return trials (12-01: twobunch-s2e-rl es_protocol_sim, default budget, 8.5 ps, seed 5151):
-# each controller's mean spacing error over a 32-proposal trial, the range over the detune directions (um).
-EXPECTED = {"mbrl": (10.6, 14.4), "es": (19.7, 41.9), "none": (26.6, 61.5)}
+# The deploy simulation's return trials (twobunch-s2e-rl es_protocol_sim: default budget, 0.5 / 0.75 deg detunes, the
+# trained delays, seed 5151), scored as score() scores a trial: the mean spacing error of the readings its 32 proposals
+# were made on (the detuned start, then the readings after writes 1-31), phase noise included; the range over the
+# four detune directions (um).
+EXPECTED = {"mbrl": (15.9, 19.8), "es": (23.1, 42.9), "none": (28.9, 63.4)}
 WITHIN_UM = 10.0
 NC_PER_ELECTRON = 1.602176634e-10
 
