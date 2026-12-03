@@ -44,8 +44,10 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | `twobunch_deploy/controller.py` | The policy in numpy and its inputs, built as training built them |
 | `twobunch_deploy/advise.py` | Goals, episodes, proposals, the approved cycle and the closed loop; writes only through `actuate.py` |
 | `twobunch_deploy/simplex.py` | Nelder–Mead in the policy's place, the backup to extremum seeking (`es.py`) |
+| `twobunch_deploy/monitor.py` | The monitor notebook's views, read-only from the records: trial convergence, scores and block comparisons, holds against time, the session's health, the newest step |
 | `twobunch_deploy/plan.py` | The beamtime's trials as one call each (return-trial blocks, holds, the watch), for the shift crew |
 | `policies/<name>/` | An exported policy (twobunch-s2e-rl `deploy_export`): manifest, weights, and the reference data its tests check |
+| `monitor.ipynb` | Live views of the trials, in a second tab with its own kernel while the console runs them |
 | `console.ipynb` | The calls for a session at the machine, with its checklists |
 | `commissioning.ipynb` | One section per stage |
 | `tests/` | Offline tests; never imported by the package |

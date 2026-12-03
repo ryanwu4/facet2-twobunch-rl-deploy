@@ -189,6 +189,17 @@ SLOW = {
     "COLL:LI20:2085:GETCENTER": "BC20 jaw collimator centre, mm",
 }
 
+# The monitor notebook's plots (monitor.py, 12-02): which of the PVs each step records it draws over the session and
+# during holds. The charge at the injector toroid, as the policy's training charge is at the cathode (the S20 toroids read
+# 5-12 % lower after BC11's collimation on 05-01).
+MONITOR = {"charge": "TORO:IN10:591:TMITBR",
+           "BC11 bunch length": "BLEN:LI11:359:BRAWBR",
+           "BC14 bunch length": "BLEN:LI14:888:BRAWBR",
+           "L1 phase readbacks": ["KLYS:LI11:11:FB:FAST_PACTBR", "KLYS:LI11:21:FB:FAST_PACTBR"],
+           "L1 phase setpoints": ["KLYS:LI11:11:PREQ", "KLYS:LI11:21:PREQ"],
+           "L2 setpoints": ["LI12:SBST:1:PDES", "LI13:SBST:1:PDES", "LI14:SBST:1:PDES"],
+           "L2 klystron phases": [n for n in SLOW if n.split(":")[0] in ("LI12", "LI13", "LI14") and n.endswith("PHAS")]}
+
 # Magnets, read once at the start of each step and by optics_test(): supply readbacks (BACT), under the DAQ's
 # names (nonBSA_List_S20Magnets, nonBSA_List_S19).
 # - The final-focus and spectrometer quads (kG), named as in F2_live_model's unaliased-elements.csv. The DAQ values

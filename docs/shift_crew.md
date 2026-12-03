@@ -57,6 +57,7 @@ The block, holds and watch cells, and the two cells for a dead kernel, are at th
 
 | To | Run, in order |
 |---|---|
+| See how the trials are going | Open `monitor.ipynb` in a second tab and run its live cell (it only reads the records; interrupt it to stop): the status line, the newest step, and each trial's error against proposal number. Each finished trial's figures are saved in the day's `_V2/plots/` folder |
 | Take over from Ryan | `session.check_env()["data"]` (the shared area), `actuate.state()` (armed? by whom? how far moved?), `session.status()` (today's steps so far), `session.peek(background)` (the usual two bunches?) |
 | Run return-trial blocks | `actuate.arm("Name")`, then the block cell (two blocks, about 90 min). A block ends where it started and still armed, so the cell can be run again |
 | Run holds | `actuate.arm("Name", budget={"L1": 3.0, "L2": 4.0})` (not the `external=["L1"]` line), then the holds cell: MBRL, no action, ES, no action, 30 min each (2 h) |
