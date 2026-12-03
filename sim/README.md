@@ -16,7 +16,7 @@ The real console, cell by cell, in real time: open `console.ipynb` with the **Tw
 JUPYTER_PATH=$PWD/sim/jupyter pixi run jupyter notebook console.ipynb
 ```
 
-Then pick the kernel *Two-bunch flight sim* (Kernel → Change kernel). For the streak calibration, enter `sim.calibration()` (800 µm/deg); for a background, `sim.ops("beam", "off")` first. In either notebook, `import sim.flight as sim` gives the sim's controls:
+Then pick the kernel *Two-bunch flight sim* (Kernel → Change kernel). In the console's settings cell (section 1), enter `sim.calibration()` (800 µm/deg) as `STREAK_UM_PER_DEG`; for a background, `sim.ops("beam", "off")` first. In either notebook, `import sim.flight as sim` gives the sim's controls:
 
 | Call | What it does |
 |---|---|
