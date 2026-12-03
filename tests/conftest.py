@@ -17,7 +17,7 @@ import pytest
 import scipy.io
 from PIL import Image
 
-from twobunch_deploy import pvs, screen
+from twobunch_deploy import advise, pvs, screen
 
 REPO = Path(__file__).resolve().parents[1]
 DAQ = Path(os.environ.get("DTOTR2_DAQ", REPO.parent / "XTCAV_analysis/TEST_15668/images/DTOTR2"))
@@ -34,6 +34,20 @@ needs_features = pytest.mark.skipif(not FEATURES.exists(), reason=f"needs {FEATU
 V7 = REPO.parent / "twobunch-s2e-rl/results/4_daq_realism/online_replay_v7_noauto_2026-10-19"
 needs_v7 = pytest.mark.skipif(not ((YIHENG / "image.py").exists() and V7.exists()),
                               reason=f"needs Yiheng's code in {YIHENG} and the v7 replay in {V7}")
+
+
+@pytest.fixture(autouse=True)
+def episodes_apart(monkeypatch):
+    """Each use_goal() 2 ms after the last. Episode logs are named to the millisecond (episode_<HHMMSS_mmm>.jsonl);
+    at the machine episodes start a step (15 s or more) apart, but with instant stand-in readings two can start in the
+    same millisecond, and the second then logs into the first's file (main's CI, 12-03)."""
+    import time
+    use_goal = advise.use_goal
+
+    def apart(*args, **kwargs):
+        time.sleep(0.002)
+        return use_goal(*args, **kwargs)
+    monkeypatch.setattr(advise, "use_goal", apart)
 
 
 def camera(min_x, min_y, size_x, size_y, **changes):
