@@ -5,7 +5,8 @@ energy cut and the step reading.
 The frame processing and the step reading re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py:
 preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
 band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
-Tests check them against both on DAQ frames, and the step readings against the v7 replay.
+Tests check them against both on DAQ frames, and the step readings against the v7 replay. The one departure is the
+valley's partner peak (valley(), 12-03).
 """
 from __future__ import annotations
 
@@ -135,11 +136,18 @@ class Valley(NamedTuple):
 
 
 def valley(projection: np.ndarray) -> Valley:
-    """The training's energy cut on a processed frame's y projection (online/features.valley_threshold).
+    """The energy cut on a processed frame's y projection.
 
     Smooth the projection by a 2-row Gaussian. Take its most prominent peak and, on the side of the projection's
-    centre of mass, the nearest peak with at least 5% of that prominence. The cut is the row between them where
-    the smoothed projection is lowest.
+    centre of mass, the most prominent other peak with at least 5% of that prominence. The cut is the row between
+    them where the smoothed projection is lowest.
+
+    The April DAQ analysis (online/features.valley_threshold) took the nearest such peak instead. On 12-03 a hump
+    inside the drive band, 5-8% of the top prominence, was that nearest peak in up to 90% of the frames, and the cut
+    fell inside the drive: readings with the spacing up to 40 um low passed every check. The most prominent peak on
+    that side is the other bunch. The deployed policy trained on the bunches' true split (split: tags), so the
+    rule's only job is to find it. On the April runs the two rules give the same step cut on 41 of the 44 valid steps
+    (the other three move by 1-3 rows), and on 85-99% of the frames.
     """
     p = ndimage.gaussian_filter1d(np.asarray(projection, float), 2.0)
     peaks, _ = signal.find_peaks(p)
@@ -149,10 +157,10 @@ def valley(projection: np.ndarray) -> Valley:
     top = peaks[np.argmax(prominence)]
     centre = np.average(np.arange(len(p)), weights=np.clip(p, 0, None) + 1e-30)
     side = np.sign(centre - top)
-    candidates = peaks[(np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())]
-    if len(candidates) == 0:
+    candidate = (np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())
+    if not candidate.any():
         return Valley(None, p, peaks, ())
-    near = candidates[np.argmin(np.abs(candidates - top))]
+    near = peaks[candidate][np.argmax(prominence[candidate])]
     low, high = sorted((int(top), int(near)))
     return Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (int(top), int(near)))
 
