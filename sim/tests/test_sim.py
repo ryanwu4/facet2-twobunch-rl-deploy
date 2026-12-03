@@ -90,8 +90,7 @@ def test_session(machine):
     assert [e["state"] for e in actuate.undo_all(ledgers[-2])] == ["done", "done"]
     actuate.disarm()
 
-    flight.fault("pv_dead", pv="TORO:LI20:3163:TMITBR")
-    with pytest.raises(TimeoutError, match="TORO:LI20:3163"):
-        session.step(background, flight.calibration(), seconds=1)
+    flight.fault("pv_dead", pv="TORO:LI20:3163:TMITBR")     # recorded only: the step goes on and lists it (12-02)
+    assert "TORO:LI20:3163:TMITBR" in session.step(background, flight.calibration(), seconds=1).record["missing_pvs"]
     flight.clear()
     assert session.step(background, flight.calibration(), seconds=flight.capture_s()).record["valid"]
