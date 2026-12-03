@@ -1,4 +1,4 @@
-"""The soft IOC the Channel Access tests share (S1-S9), and the code and data the comparisons use.
+"""The soft IOC the Channel Access tests share, and the code and data the comparisons use.
 
 The soft IOC serves real DAQ frames, TCAV readbacks, L1, L2, bunch-length and magnet values, which are not in this
 public repo, so these tests run only where the TEST_15668 DTOTR2 files and the run's .mat are (DTOTR2_DAQ, default
@@ -44,8 +44,8 @@ def camera(min_x, min_y, size_x, size_y, **changes):
             "NDArrayPort_RBV": "PS107", "ArraySize0_RBV": size_x, "ArraySize1_RBV": size_y, **changes}
 
 
-# the soft IOC's modes: the camera at the trained ROI (as in the DAQ runs), at the full sensor (as for S1 on
-# 2026-10-30) and at the ROI read on srv01 on 2026-10-30 15:26, which misses the trained ROI's bottom rows. The
+# the soft IOC's modes: the camera at the trained ROI (as in the DAQ runs), at the full sensor (as for the first camera
+# test on 2026-10-30) and at the ROI read on srv01 on 2026-10-30 15:26, which misses the trained ROI's bottom rows. The
 # "step" mode serves the whole step at the trained ROI, with the pixel size read on srv01 on 2026-10-30.
 MODES = {"roi": camera(396, 70, 184, 894), "full": camera(0, 0, 1292, 964), "srv01": camera(346, 38, 324, 860),
          "step": camera(396, 70, 184, 894, RESOLUTION=31.22)}
@@ -91,7 +91,7 @@ PER_SHOT = {**{name: ("BSA_List_S11RF", name.removesuffix("BR")) for name in pvs
 # The drift PVs are in none of TEST_15668's lists: the soft IOC serves each a different constant, so a test sees a PV
 # read under another's name.
 DRIFT_STAND_IN = {name: 100.0 + i for i, name in enumerate(pvs.DRIFT)}
-# The beam PVs (R16) the same way: TEST_15668 has the toroids, BPMs and laser power, but not under their live BR names.
+# The beam PVs the same way: TEST_15668 has the toroids, BPMs and laser power, but not under their live BR names.
 BEAM_STAND_IN = {name: 200.0 + i for i, name in enumerate(pvs.BEAM)}
 # The slow PVs read before each capture: the movers come first, so their pot readbacks (odd places) are 0.1, 0.3, ...,
 # 1.5 mm, some inside the trained +-0.75 mm and some outside.

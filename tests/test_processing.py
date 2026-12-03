@@ -1,4 +1,4 @@
-"""S3: background, noise processing, energy cut and band statistics.
+"""Background, noise processing, energy cut and band statistics.
 
 The synthetic tests run everywhere. The comparisons on DAQ frames with Yiheng Ye's DAQ classes and with
 twobunch-s2e-rl's online/features.py, and the session tests on the soft IOC, run only where those and the DAQ
@@ -29,7 +29,7 @@ def two_bands():
 
 def test_process():
     background = np.zeros((300, 450))
-    background[:184] = 31                       # the live dark level (S1); the padding rows stay 0
+    background[:184] = 31                       # the live dark level; the padding rows stay 0
     crop = background.astype("int16")
     crop[50:55, 100:105] = 500                  # beam: 469 after the background
     crop[20, 20] = 4000                         # a hot pixel in the dark: the median around it is 0
@@ -176,7 +176,7 @@ def test_peek(replay, tmp_path, monkeypatch):
     replay("srv01")
     summary = session.peek(background, seconds=5)      # ends on frames tagged neither, starts on -
     assert summary["frames"] > 1 and summary["pulse_id"] != frame_ids[0]      # the newest frame, not the first
-    # S4: its TCAV readbacks, and its tag among the frames captured
+    # its TCAV readbacks, and its tag among the frames captured
     readbacks = tcav_readbacks()
     newest = frame_ids.index(summary["pulse_id"])
     captured = frame_ids[newest - summary["frames"] + 1:newest + 1]

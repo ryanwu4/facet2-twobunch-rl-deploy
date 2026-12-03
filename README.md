@@ -28,6 +28,7 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | R1–R15 (v2) | The next controller (`docs/next_controller_handshake.md`): the new policy, the budget and step setting per session, goals kept across days; holds sorted and alerted, reversed bunches held, the cut polarity |
 | R8, R16 (v2) | The closed loop (`advise.run()`, goal schedules, Ctrl-C held during writes); the pre-shift record, the beam PVs in every step record (charge, energy and sector-20 BPMs, injector RF, laser) and the slow PVs read before each capture (sextupole movers, L2 klystrons, laser settings), an optional PV log, the session table |
 | R17 (v2) | The extremum-seeking baseline (`es.py`, Xopt 2.7's update) in the policy's place: `advise.use_goal(name, controller="es")`; `controller="none"` for the no-action trial |
+| B1 (v2, 12-01) | For the December beamtime (ops meeting 12-01): records in `$TWOBUNCH_DATA` (srv01's shared area); simplex, the backup baseline (`simplex.py`, Xopt's Nelder–Mead): `controller="simplex"`; `arm(..., external=["L1"])` for holds while ops detune L1; `run()` unarmed as a watch, with a time limit and retried holds; the crew's trials (`plan.py`, `docs/shift_crew.md`) |
 
 ## Layout
 
@@ -42,12 +43,15 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | `twobunch_deploy/viz.py` | Plots |
 | `twobunch_deploy/controller.py` | The policy in numpy and its inputs, built as training built them |
 | `twobunch_deploy/advise.py` | Goals, episodes, proposals, the approved cycle and the closed loop; writes only through `actuate.py` |
+| `twobunch_deploy/simplex.py` | Nelder–Mead in the policy's place, the backup to extremum seeking (`es.py`) |
+| `twobunch_deploy/plan.py` | The beamtime's trials as one call each (return-trial blocks, holds, the watch), for the shift crew |
 | `policies/<name>/` | An exported policy (twobunch-s2e-rl `deploy_export`): manifest, weights, and the reference data its tests check |
 | `console.ipynb` | The calls for a session at the machine, with its checklists |
 | `commissioning.ipynb` | One section per stage |
 | `tests/` | Offline tests; never imported by the package |
 | `tools/session_table.py` | One table per session day from the copied-back records (run here, not on the host) |
 | `docs/next_controller_handshake.md` | What the next controller assumes, its handshake with this runner, and the runner's work list |
+| `docs/shift_crew.md` | How a shift crew runs the trials without Ryan |
 
 ## Offline
 
@@ -67,10 +71,12 @@ Uses the ACR production Python environment as it is; nothing is installed. Get t
 ```
 tmux new -s twobunch
 # activate the ACR production Python environment
-jupyter notebook --no-browser --port=<fixed port>
+export TWOBUNCH_DATA=/u1/facet/physics/data/twobunch_rl
+PORT=8890                     # a fixed port: the one the SSH tunnel forwards
+jupyter notebook --no-browser --port=$PORT
 ```
 
-Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records go to `data/` (git-ignored).
+Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records, the armed-session lock, the ledgers and the goals go to `$TWOBUNCH_DATA` (`check_env()` shows it), or to the repo's `data/` (git-ignored) when it is unset. On srv01 it is the shared area: the host's own disk has 4–8 GB free, and two days of steps take 15–40 GB. Set it before Jupyter starts, so every kernel uses the same lock.
 
 ## License
 

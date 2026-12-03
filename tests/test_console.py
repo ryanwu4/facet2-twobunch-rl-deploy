@@ -1,4 +1,4 @@
-"""S9: the console's calls. check_pvs(), watch() and peek_strip() on the soft IOC run only where its DAQ data are
+"""The console's calls. check_pvs(), watch() and peek_strip() on the soft IOC run only where its DAQ data are
 (conftest.py); status() runs everywhere on records written here.
 """
 import datetime

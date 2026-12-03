@@ -1,4 +1,4 @@
-"""R17: es.py, extremum seeking in the MBRL policy's place: its update against Xopt 2.7's ExtremumSeekingGenerator, its
+"""Es.py, extremum seeking in the MBRL policy's place: its update against Xopt 2.7's ExtremumSeekingGenerator, its
 bookkeeping, a toy beam it settles on, and a closed-loop run through advise on the soft IOC."""
 import json
 
@@ -37,6 +37,23 @@ def test_update_is_xopts():
         net = net + p.act(np.concatenate([net / p.budget, [i, cost], step])) * step
         points.append(net)
     np.testing.assert_allclose(points, XOPT, rtol=0, atol=1e-12)
+
+
+def test_scale_is_the_tuned_budget():
+    """ES's dither and steps in degrees don't depend on the session's budget (Ryan 12-02): at the hold budget (3 / 4
+    deg) it proposes what it does at the default one, from the same net move; only its box is wider."""
+    step = np.asarray(MANIFEST["action_step"])
+    default, hold = es.Policy(MANIFEST, [1.0, 1.5]), es.Policy(MANIFEST, [3.0, 4.0])
+    rng = np.random.default_rng(0)
+    for _ in range(50):                 # inside the default box: no clip either way
+        net = rng.uniform(-0.5, 0.5, 2) * es.SCALE
+        e_d, e_h = (es.Episode(p, GOAL, reading(170e-6), net=net) for p in (default, hold))
+        e_d.steps = e_h.steps = int(rng.integers(0, 64))
+        np.testing.assert_allclose(hold.act(e_h.inputs()), default.act(e_d.inputs()), atol=1e-12)
+    at_edge = np.array([0.95, 0.0, 0, 0.0, *step])     # L1 at 0.95 deg, the dither's first move +0.22 deg along L1
+    assert default.act(at_edge)[0] * step[0] == pytest.approx(0.05)
+    assert hold.act(at_edge)[0] * step[0] == pytest.approx(es.DT * es.SETTINGS["oscillation_size"])
+    assert hold.manifest["scale"] == [1.0, 1.5] and hold.manifest["budget"] == [3.0, 4.0]
 
 
 def test_episode_bookkeeping():
@@ -111,5 +128,5 @@ def test_no_action_through_advise(armed, monkeypatch):     # noqa: F811
     assert [p["change"] for p in log if "made" in p] == [[0.0, 0.0]] * 3
     assert [(d["decision"], d["applied"]) for d in log if "applied" in d] == [("applied (unattended)", [0.0, 0.0])] * 3
     assert lines(ledger)[1:] == []                              # nothing written
-    with pytest.raises(ValueError, match="'mbrl', 'es' or 'none'"):
+    with pytest.raises(ValueError, match="'mbrl', 'es', 'simplex' or 'none'"):
         advise.use_goal("A", controller="pid")

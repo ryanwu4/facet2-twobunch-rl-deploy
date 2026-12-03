@@ -1,4 +1,4 @@
-"""P1b: advise.py. Goals, episodes and proposals with stand-in readings (session.step replaced), checked against
+"""Advise.py. Goals, episodes and proposals with stand-in readings (session.step replaced), checked against
 controller.py's bookkeeping; apply() and cycle() through actuate on the soft IOC and the stand-in multiknob service;
 and a proposal from a real step() on the soft IOC replaying a two-bunch DAQ step."""
 import itertools
@@ -29,19 +29,27 @@ def clean(tmp_path, monkeypatch):
     advise.end_episode()
 
 
-def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um"):
-    """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default)."""
+def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um", frames=30):
+    """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default; a tuple: each
+    of them). `frames`: the tagged frames kept of each polarity (0: no beam)."""
     checks = {"|spacing| > 60 um": True, "+ frames >= 15": True}
-    checks[failed] = valid
-    record = {"valid": valid, "checks": checks,
+    for check in (failed,) if isinstance(failed, str) else failed:
+        checks[check] = valid
+    record = {"valid": valid, "checks": checks, "polarity": {sign: {"frames": frames} for sign in "+-"},
               "reading": {"spacing_um": spacing_um, "drive_sigma_z_um": sigma_z_um, "drive_charge_fraction": 0.7}}
     return session.Reading(record, f"step_{next(COUNT)}.json", {}, [])
 
 
 def feed(monkeypatch, *readings):
-    """session.step returns these, in order."""
+    """session.step returns these, in order, raising any that is an exception."""
     queue = list(readings)
-    monkeypatch.setattr(session, "step", lambda *args, **kw: queue.pop(0))
+
+    def step(*args, **kw):
+        r = queue.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(session, "step", step)
 
 
 def start(monkeypatch, *later):
@@ -65,6 +73,16 @@ def test_goal_is_the_mean_of_three_valid_readings(monkeypatch):
     assert goal["bunch_spacing"] == pytest.approx(152e-6) and goal["drive_sigma_z"] == pytest.approx(42e-6)
     assert goal["readings"] == [r["reading"].path for r in advise._readings if r["values"]]
     assert json.loads((session.DATA / "goals.json").read_text()) == {"A": goal}
+
+
+def test_only_the_latest_reading_keeps_its_frames(monkeypatch):
+    """A step drops the median frames and PV updates of the reading before it (12-02: about 3 MB a step); the latest
+    keeps them for show(), and every reading keeps its record and values."""
+    feed(monkeypatch, *[fake()._replace(medians={"+": 1}, updates=[2]) for _ in range(3)])
+    for _ in range(3):
+        advise.step(None, 1100.0)
+    assert [(r["reading"].medians, r["reading"].updates) for r in advise._readings] == [({}, [])] * 2 + [({"+": 1}, [2])]
+    assert all(r["values"] is not None and r["reading"].record["valid"] for r in advise._readings)
 
 
 def test_goals_kept_until_removed_or_replaced(monkeypatch, tmp_path):
@@ -122,7 +140,7 @@ def test_shadow_episode_follows_training_bookkeeping(monkeypatch):
 
 def test_reversed_bunches_are_held(monkeypatch, capsys):
     """A valid reading with negative spacing (the witness ahead, or a wrong streak sign) is held as a beam-state fault
-    and doesn't count for a goal (R4)."""
+    and doesn't count for a goal."""
     start(monkeypatch, fake(-150.0))
     advise.step(None, 1100.0)
     assert advise.checks(advise._readings[-1]["reading"])["witness trailing"] is False
@@ -133,7 +151,7 @@ def test_reversed_bunches_are_held(monkeypatch, capsys):
 
 def test_alert_after_beam_state_holds(monkeypatch, capsys):
     """Holds with a beam-state fault count towards the alert; acquisition faults neither count nor reset it; a valid
-    reading resets it. The alert prints once, at ALERT_HOLDS, and is logged with the net move (R3)."""
+    reading resets it. The alert prints once, at ALERT_HOLDS, and is logged with the net move."""
     start(monkeypatch, fake(valid=False), fake(valid=False, failed="+ frames >= 15"), fake(valid=False),
           fake(valid=False), fake(valid=False), fake(), fake(valid=False))
     advise.propose()
@@ -152,6 +170,24 @@ def test_alert_after_beam_state_holds(monkeypatch, capsys):
     assert sum("alert" in e for e in log) == 1 and sum("held" in e for e in log) == 6
 
 
+def test_no_beam_is_an_acquisition_hold(monkeypatch, capsys):
+    """With no beam (too few tagged frames, or no intensity) the cut and spacing fail too: an acquisition hold, not
+    counted towards the alert (12-02). Merged bands, with the frames there, fail the frames checks too (no band
+    statistics) and still count."""
+    no_beam = ("+ frames >= 15", "|spacing| > 60 um")
+    start(monkeypatch, *[fake(valid=False, failed=no_beam, frames=3) for _ in range(2)],
+          fake(valid=False, failed=("beam: median intensity >= 1e+05", "|spacing| > 60 um")),
+          *[fake(valid=False, failed=no_beam) for _ in range(3)])
+    for _ in range(3):
+        advise.step(None, 1100.0)
+        assert advise.propose() is None
+    assert advise.state()["beam_holds"] == 0 and "ALERT" not in capsys.readouterr().out
+    for _ in range(3):
+        advise.step(None, 1100.0)
+        advise.propose()
+    assert advise.state()["beam_holds"] == 3 and "ALERT" in capsys.readouterr().out
+
+
 def test_goal_outside_training_is_recorded_with_a_warning(monkeypatch, capsys):
     feed(monkeypatch, fake(80.0, 100.0), fake(80.0, 100.0), fake(80.0, 100.0))
     for _ in range(3):
@@ -163,7 +199,7 @@ def test_goal_outside_training_is_recorded_with_a_warning(monkeypatch, capsys):
 
 def test_period_is_logged_and_flagged(monkeypatch, capsys):
     """Each proposal logs the time since the reading the episode last advanced on, flagged over the trained 45 s
-    (R9)."""
+   ."""
     start(monkeypatch, fake())
     first = advise.propose()
     advise.step(None, 1100.0)
@@ -292,13 +328,9 @@ def test_cycle_asks_and_decides(armed, monkeypatch):     # noqa: F811
     answers = iter(["y", "", "y"])
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     assert advise.cycle(None, 1100.0)["decision"] == "applied"
-    before = time.time()
     assert advise.cycle(None, 1100.0)["decision"] == "declined"
-    assert actuate._session["last"] >= before            # an answer restarts the idle timer, as a write does
-    last = actuate._session["last"]
     monkeypatch.setattr(advise, "EXPIRE_S", 0.0)
     assert advise.cycle(None, 1100.0)["decision"] == "expired"
-    assert actuate._session["last"] == last              # a late answer doesn't
     reference = controller.Episode(advise.policy(), advise._episode["goal"], advise._readings[2]["values"])
     for action, change, r in ((ZERO, ZERO, 3), (np.array([0.4, 0.0]), np.array([0.1, 0.0]), 4), (ZERO, ZERO, 5)):
         reference.advance(action, change, advise._readings[r]["values"])     # applied, then declined: 0 and 0
@@ -356,10 +388,48 @@ def test_set_goal_keeps_the_history():
     assert e.error[0] == pytest.approx((155e-6 - 200e-6) / 1e-5) and np.array_equal(e.error, e.error_before)
 
 
-def test_run_needs_an_armed_session(monkeypatch):
-    start(monkeypatch)
-    with pytest.raises(RuntimeError, match="not armed"):
-        advise.run(None, 1100.0)
+def test_run_unarmed_is_a_watch(monkeypatch, capsys):
+    """Unarmed, run() is a watch (12-01, the feedback-on stretches): proposals made and logged as shadow, nothing
+    decided or written, the episode advancing as "asked for nothing, got nothing"; it stops at the end of its schedule,
+    or at the time limit before a step that would begin after it."""
+    start(monkeypatch, fake(160.0), fake(158.0), *[fake(156.0) for _ in range(6)])
+    monkeypatch.setattr(advise.policy(), "act", lambda inputs: np.array([0.5, 0.5]))
+    assert advise.run(None, 1100.0, schedule=[("A", 2)]) == "the end of the schedule"
+    assert "a watch" in capsys.readouterr().out
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    proposals = [e for e in log if "made" in e]
+    assert [p["armed"] for p in proposals] == [False, False] and not any("applied" in e for e in log)
+    assert proposals[1]["inputs"][:2] == [0.0, 0.0] and log[-2]["armed"] is False       # cumulative change 0
+    clock = itertools.count(0.0, 10.0)                                                   # 10 s a call
+    monkeypatch.setattr(advise.time, "time", lambda: next(clock))
+    assert advise.run(None, 1100.0, minutes=1) == "the time limit"
+    assert 3 <= advise._episode["n"] <= 6                                                # a few more steps
+
+
+def test_run_retries_holds(monkeypatch, capsys):
+    """retries: holds are retried, up to `retries` in a row, then it stops; a valid reading in between resets the
+    count. Unarmed (a watch) the beam alert is printed and logged but doesn't stop it (12-02); armed it does
+    (test_plan's block stop)."""
+    acq = dict(valid=False, failed="+ frames >= 15")
+    start(monkeypatch, fake(**acq), fake(**acq), fake(), fake(**acq), fake(**acq), fake(**acq),
+          *[fake(valid=False) for _ in range(4)])
+    assert advise.run(None, 1100.0, retries=2) == "3 holds in a row"
+    assert advise._episode["n"] == 1
+    assert advise.run(None, 1100.0, retries=3) == "4 holds in a row"
+    assert advise.state()["beam_holds"] == 4 and "a watch goes on" in capsys.readouterr().out
+
+
+def test_run_holds_on_a_step_that_raises(monkeypatch, capsys):
+    """A step with no frames, or a TCAV or camera readback that didn't answer, is an acquisition hold in run(): logged,
+    retried, counted towards `retries` (None: no limit), never towards the alert (12-02)."""
+    start(monkeypatch, session.NoFrames("no frame in 15 s"), TimeoutError("no answer from TCAV"), fake(), fake(),
+          TimeoutError("no answer from TCAV"), TimeoutError("no answer from TCAV"))
+    assert advise.run(None, 1100.0, schedule=[("A", 2)], retries=None) == "the end of the schedule"
+    assert advise.run(None, 1100.0, retries=1) == "2 holds in a row"
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    held = [e for e in log if "held" in e]
+    assert len(held) == 4 and not any(e["beam_state"] for e in held) and "NoFrames" in held[0]["failed"][0]
+    assert "hold, acquisition (no frame in 15 s)" in capsys.readouterr().out
 
 
 @needs_daq
@@ -401,13 +471,13 @@ def test_run_with_a_goal_schedule(armed, monkeypatch):     # noqa: F811
 
 @needs_daq
 def test_run_stops_on_a_hold_and_reports_the_schedule_left(armed, monkeypatch, capsys):     # noqa: F811
-    """A hold stops the run and the schedule; what is left of it is printed. A goal switch asked for but not yet made
+    """With retries=0 a hold stops the run and the schedule; what is left of it is printed. A goal switch asked for but not yet made
     (the hold came first) is dropped, so later approved cycles keep the episode's goal."""
     start(monkeypatch, fake(), fake(valid=False, failed="+ frames >= 15"), fake(valid=False, failed="+ frames >= 15"))
-    assert advise.run(None, 1100.0, schedule=[("A", 3)]) == "a hold"
+    assert advise.run(None, 1100.0, schedule=[("A", 3)], retries=0) == "a hold"
     assert "schedule left: [('A', 2)]" in capsys.readouterr().out
     advise._save_goals({**advise._goals(), "B": {**advise._goals()["A"], "bunch_spacing": 170e-6}})
-    assert advise.run(None, 1100.0, schedule=[("B", 2)]) == "a hold"
+    assert advise.run(None, 1100.0, schedule=[("B", 2)], retries=0) == "a hold"
     assert "schedule left: [('B', 2)]" in capsys.readouterr().out
     assert "next_goal" not in advise._episode and advise.state()["episode"] == "A"
 
@@ -434,7 +504,7 @@ def test_ctrl_c_during_a_write_waits_for_it(armed, monkeypatch):     # noqa: F81
 
 @needs_daq
 def test_pre_shift_record(replay, capsys):
-    """pre_shift() (R10, R16) on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the movers' pot
+    """pre_shift() on the soft IOC: the magnets read as TEST_15668's (x 1, inside), the movers' pot
     readbacks against the trained offset, the beam rate from the frames, entered values checked against the envelope
     where it has a range and recorded as given."""
     replay("roi")

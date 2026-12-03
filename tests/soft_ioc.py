@@ -12,7 +12,7 @@ test to subscribe, then publishes frames first+1 .. last-1 at 10 Hz and keeps th
 publishes every frame of the file instead, at the trained ROI.
 Each DAQ frame (TEST_15668's, at the trained ROI) sits at its ROI in a sensor of dark pixels, and the IOC
 serves the mode's ROI of that sensor: in "roi" mode, exactly the DAQ's raw arrays. Frames are served as the
-flat array the camera publishes, as 16-bit integers (the live type, S1). Just before each frame, the IOC
+flat array the camera publishes, as 16-bit integers (the live type). Just before each frame, the IOC
 publishes the TCAV readbacks and the PER_SHOT PVs of its shot (conftest.tcav_readbacks, per_shot_values) with the
 frame's timestamp; a frame without a shot gets none. The other L1 and L2 PVs keep their value. The test sets the
 addresses and ports through the environment, all on 127.0.0.1.
@@ -41,7 +41,7 @@ phases = {**{name: ChannelDouble(value=0.0) for name in PER_SHOT},
              {**constant_values(), **DRIFT_STAND_IN, **BEAM_STAND_IN, **SLOW_STAND_IN, **magnet_values()}.items()}}
 
 T = screen.TRAINED
-sensor = np.full((last - first, 964, 1292), 31, "int16")                  # 31: the live dark level (S1)
+sensor = np.full((last - first, 964, 1292), 31, "int16")                  # 31: the live dark level
 sensor[:, T["MinY_RBV"]:T["MinY_RBV"] + T["SizeY_RBV"], T["MinX_RBV"]:T["MinX_RBV"] + T["SizeX_RBV"]] = daq_frames
 
 

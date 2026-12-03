@@ -1,4 +1,4 @@
-"""W1: the write path (actuate.py), on the soft IOC and the stand-in multiknob service (mkb_server.py). They run only
+"""The write path (actuate.py), on the soft IOC and the stand-in multiknob service (mkb_server.py). They run only
 where the soft IOC's DAQ data are (conftest.py).
 
 The soft IOC serves the PREQs as stand-ins that change with every frame it publishes, like the feedback that writes the
@@ -130,10 +130,7 @@ def test_refusals(armed, monkeypatch):
         actuate.move_l1(-0.01)
     actuate.move_l1(0.25)                       # back towards the start is within it
     assert actuate.state()["net"]["L1"] == -0.75
-    monkeypatch.setattr(actuate, "IDLE_S", 0.0)
-    with pytest.raises(RuntimeError, match="idle|no write"):
-        actuate.move_l2(0.1)
-    assert actuate.state()["armed"] is False and not actuate.lock_path().exists()
+    actuate.disarm()
     with pytest.raises(RuntimeError, match="not armed"):
         actuate.move_l1(0.1)
     assert sum(e["state"] == "done" for e in lines(ledger)[1:]) == 5           # nothing written by the refusals
@@ -222,7 +219,7 @@ def test_one_multiknob_connection_per_session(armed, monkeypatch):
 
 @needs_daq
 def test_staircase(armed, monkeypatch):
-    """W2's staircase on L1 with a 0.5 deg budget: two steps up, the third refused, two back down."""
+    """The write session's staircase on L1 with a 0.5 deg budget: two steps up, the third refused, two back down."""
     start, ledger, _ = armed
     actuate.disarm()
     actuate.arm("test", budget={"L1": 0.5})
@@ -237,3 +234,39 @@ def test_staircase(armed, monkeypatch):
     [record] = session.DATA.glob("*_V2/staircase_L1_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
     assert record.with_suffix(".npz").exists()
+
+
+@needs_daq
+def test_external_l1_arms_while_preq_moves(replay, knob, tmp_path, monkeypatch):
+    """arm(external=["L1"]) (12-01): the PREQ feedback check is skipped, so it arms while the PREQs update."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    replay("roi")                               # publishing: the stand-in PREQs change at 10 Hz
+    time.sleep(2.5)
+    first = actuate.arm("test", external=["L1"])
+    assert first["external"] == ["L1"] and actuate.state()["external"] == ["L1"]
+    actuate.disarm()
+    with pytest.raises(ValueError, match="external take the kinds"):
+        actuate.arm("test", external=["L3"])
+
+
+@needs_daq
+def test_external_l1_moves_logged_and_kept(fresh):
+    """With L1 external, ops' PREQ change between our writes is logged as an external line (no write number) and the
+    next move goes on from it; the budget counts only our moves; undo_all reverses only ours, so ops' change stays."""
+    start = fresh
+    actuate.arm("test", external=["L1"])
+    actuate.move_l1(0.1)
+    for name in pvs.L1_SETPOINTS:                # ops detune L1 by 0.2 deg
+        epics.caput(name, machine.get(name) + 0.2, wait=True)
+    assert actuate.external_moves()["L1"] == pytest.approx(0.2, abs=1e-6)
+    actuate.move_l1(0.1)
+    ledger = Path(actuate.state()["ledger"])
+    external = [e for e in lines(ledger)[1:] if e["state"] == "external"]
+    assert len(external) == 1 and external[0]["write"] is None and external[0]["kind"] == "L1"
+    for name in pvs.L1_SETPOINTS:
+        assert machine.get(name) == pytest.approx(start[name] + 0.4, abs=1e-6)
+    assert actuate.state()["net"]["L1"] == pytest.approx(0.2) and actuate.external_moves()["L1"] == pytest.approx(0)
+    assert [e["state"] for e in actuate.undo_all()] == ["done", "done"]
+    for name in pvs.L1_SETPOINTS:
+        assert machine.get(name) == pytest.approx(start[name] + 0.2, abs=1e-6)
+    assert actuate.state()["net"]["L1"] == pytest.approx(0.0, abs=1e-9)

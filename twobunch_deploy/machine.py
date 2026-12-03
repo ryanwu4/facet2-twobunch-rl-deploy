@@ -1,10 +1,10 @@
 """Channel Access reads through pyepics. v1 is read-only: this module only ever reads.
 
-S1  frames(): every DTOTR2 frame published during a capture, with its pulse ID
-S2  get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
-    gain, pixel size, and where its array comes from and its size
-S4  updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
-S8  describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
+- frames(): every DTOTR2 frame published during a capture, with its pulse ID
+- get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
+  gain, pixel size, and where its array comes from and its size
+- updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
+- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ class Frame(NamedTuple):
     pulse_id: int       # timestamp nanoseconds & 0x1ffff
     timestamp: float    # EPICS timestamp of the frame, POSIX seconds
     received: float     # when the callback got it, POSIX seconds on this host
-    data: np.ndarray    # the raw flat array as published; S2 reshapes and orients it
+    data: np.ndarray    # the raw flat array as published; screen.trained_frame reshapes and orients it
 
 
 class Update(NamedTuple):
@@ -77,27 +77,38 @@ def camera_settings() -> dict:
     return {name.rsplit(":", 1)[1]: get(name, as_string=name.endswith(enums)) for name in pvs.CAMERA_SETTINGS}
 
 
+class Updates(list):
+    """updates()'s list, with `missing`: the PVs of `names` that didn't connect (not required, so left out)."""
+    missing: list[str]
+
+
 @contextlib.contextmanager
-def updates(names: list[str]):
+def updates(names: list[str], required: list[str] | None = None):
     """Every update of the scalar PVs `names` while the `with` block runs, in the list it yields.
 
     Subscribes when the block starts and disconnects when it ends. The first update of each PV is its current
-    value, which can be old. Raises ValueError if a name isn't in pvs.READ, and TimeoutError if a PV doesn't
-    connect within 2 s.
+    value, which can be old. Raises ValueError if a name isn't in pvs.READ, and TimeoutError if a PV in `required`
+    (default: all of `names`) doesn't connect within 2 s; the others that don't are left out and listed in the
+    list's `missing` (12-02: a PV only recorded, its IOC rebooting, no longer stops a step).
     """
     for name in names:
         if name not in pvs.READ:
             raise ValueError(f"{name} is not in pvs.READ")
-    got = []
+    required = set(names if required is None else required)
+    got = Updates()
+    got.missing = []
 
     def keep(pvname, value, nanoseconds, timestamp, **_):     # runs in pyepics' Channel Access thread: only append
         got.append(Update(pvname, nanoseconds & 0x1ffff, timestamp, value))
 
     monitors = [epics.PV(name, auto_monitor=epics.dbr.DBE_VALUE, callback=keep) for name in names]
     try:
+        deadline = time.time() + 2                      # 2 s for them all: they connect side by side
         for pv in monitors:
-            if not pv.wait_for_connection(timeout=2):
-                raise TimeoutError(f"no answer from {pv.pvname}")
+            if not pv.wait_for_connection(timeout=max(deadline - time.time(), 0.01)):
+                if pv.pvname in required:
+                    raise TimeoutError(f"no answer from {pv.pvname}")
+                got.missing.append(pv.pvname)
         yield got
     finally:
         for pv in monitors:

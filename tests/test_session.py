@@ -1,4 +1,4 @@
-"""S0: check_env() reports the session's environment without touching Channel Access; records save as JSON."""
+"""check_env() reports the session's environment without touching Channel Access; records save as JSON."""
 import json
 import re
 import subprocess
@@ -23,6 +23,19 @@ def test_check_env_loads_no_channel_access():
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          cwd=session.REPO)
     assert out.stdout.strip() == "True"
+
+
+def test_records_directory(tmp_path):
+    """DATA is TWOBUNCH_DATA when set (srv01's shared area), else the repo's data/; check_env records it. In fresh
+    interpreters, since DATA is read once at import."""
+    code = "from twobunch_deploy import session; print(session.DATA); print(session.check_env()['data'])"
+    env = {k: v for k, v in __import__("os").environ.items() if k != "TWOBUNCH_DATA"}
+    unset = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                           cwd=session.REPO, env=env)
+    assert unset.stdout.split() == [str(session.REPO / "data")] * 2
+    set_ = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                          cwd=session.REPO, env={**env, "TWOBUNCH_DATA": str(tmp_path)})
+    assert set_.stdout.split() == [str(tmp_path)] * 2
 
 
 def test_save_record(tmp_path, monkeypatch):

@@ -190,6 +190,7 @@ Each item gives what to change, why, where, how it's checked, and its status. St
 **R7. Settling after a write. Decided: measure first.**
 - Not built: the frames of the first step after a write are only dropped by the existing ≥ 1 s per-polarity-window rule.
 - Write timing (W1): a PREQ put completes in about 0.02 s; a multiknob turn plus its setpoint confirmation takes 0.64–1.31 s. The beam's settling after a write has never been measured with beam.
+- L2 readback accuracy (ops, 12-01): don't rely on the L2 phase readbacks to better than a few tenths of a degree. No check does: the multiknob's checks read the LI12–14 subbooster setpoints, which landed within 0.0002° of each 0.3° move and of the undo on 11-06 (`L2_TOL` stays 0.01°). The model's L2 already has a gain of 0.6–1.1 and 0.15–0.3° of phase wander per step.
 - Change: `step(drop_after_write_s=1.0)` drops frames within that time of the step's start when a write was sent just before.
 - Measure first, in the first approved-write session: compare the first and second halves of each step after a write. Build the drop above only if they differ. For now, nothing beyond a way to compare the two halves from the saved step records, if that isn't already possible.
 
@@ -270,7 +271,7 @@ Each item gives what to change, why, where, how it's checked, and its status. St
 - Done when offline tests show that a goal recorded on one date is used on the next (date patched), that recording under an existing name replaces it, and that `use_goal()` after `remove_goal()` is refused with the list of goals.
 
 **R16. Recording for post-run analysis. Decided (Ryan 11-26).**
-- Every step keeps every frame's crop, as now (5–10 MB per 15 s step; about 2–4 GB over two days). Check srv01's free disk before the shift (checklist).
+- Every step keeps every frame's crop, as now (5–10 MB per 15 s step; 15–40 GB over two days of stepping). Records go to `$TWOBUNCH_DATA`, on srv01 the shared area `/u1/facet/physics/data/twobunch_rl` (srv01's own disk has 4–8 GB free; ops, 12-01); its free space is on the pre-shift checklist.
 - **Session record (with R10):** the pre-shift cell saves one JSON per session: the live values beside the policy's envelope (TCAV readback, beam rate, FF quad / sextupole / mover readbacks against design) and what the operator enters (the TCAV calibration and its sign, the cut polarity, ops' charge / delay / pulse lengths, the feedback states, the budget and step setting to arm).
 - **Continuous PV log, optional (off by default, in case it is too big):** a background monitor of the L1 / L2 phase, bunch-length and TCAV PVs over the whole session, including between steps and during holds, one file per hour.
 - **Beam PVs in every step record (Ryan 11-27):** monitored during each capture beside the drift PVs, their medians in the step record (`"beam"`) and the session table, and in the PV log's default list:

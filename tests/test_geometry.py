@@ -1,4 +1,4 @@
-"""S2: the hand crop cut from any camera ROI that contains it, oriented and cropped like the DAQ images.
+"""The hand crop cut from any camera ROI that contains it, oriented and cropped like the DAQ images.
 
 The comparisons with Yiheng's DAQ classes need his code and the DAQ files, so they run only where both are
 (next to this repo) and are skipped in CI, like the soft-IOC tests (conftest.py).
@@ -107,7 +107,7 @@ def test_get_missing_pv(replay, monkeypatch):
 
 
 @needs_daq
-@pytest.mark.parametrize("mode", ["roi", "full", "srv01"])       # the camera ROIs; "step" is S5's
+@pytest.mark.parametrize("mode", ["roi", "full", "srv01"])       # the camera ROIs; "step" is test_step's
 def test_geometry_test(replay, tmp_path, monkeypatch, mode):
     monkeypatch.setattr(session, "DATA", tmp_path)
     data, frame_ids = daq()

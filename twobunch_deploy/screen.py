@@ -1,11 +1,11 @@
-"""Image processing: the region of the camera the analysis uses, oriented and cropped like the DAQ images (S2);
-the background, noise processing, energy cut and band statistics of one frame (S3); the row correction, the step's
-energy cut and the step reading (S5).
+"""Image processing: the region of the camera the analysis uses, oriented and cropped like the DAQ images;
+the background, noise processing, energy cut and band statistics of one frame; the row correction, the step's
+energy cut and the step reading.
 
-S3 and S5 re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py: preprocess_shot, process_noisy_image,
-the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold, band_stats, step_cut,
-step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings). Tests check them
-against both on DAQ frames, and the step readings against the v7 replay.
+The frame processing and the step reading re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py:
+preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
+band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
+Tests check them against both on DAQ frames, and the step readings against the v7 replay.
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ SENS_ROWS = 2       # rows: the cut-sensitivity offsets move the cut by this muc
 ROW_SIGNAL = 0.005  # a row of the off reference is fitted if it holds more than this fraction of its intensity
 
 # The step reading (online/features.py's step_cut and step_features, with xtcav_online_replay.py's settings)
-MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy was trained on 30)
+MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy's training drew 15-35)
 SPACING_FLOOR = 60e-6           # m: a valid reading's |spacing| is above this
 EDGE_MAX = 0.01                 # a valid reading's edge fraction is below this
 MIN_INTENSITY = 1e5             # counts: a valid reading's kept frames of each polarity have a median summed
@@ -308,7 +308,7 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     1. process each +, - and off frame (process);
     2. the row-correction reference from the off frames (row_reference), and each + and - frame's rows shifted by it;
     3. the step's cut from the kept frames of `cut_polarity` (step_cut; "+" as the DAQ analysis, "-" where the
-       session's TCAV sign pairing is reversed against E300's, as on E331, R13), and each + and - frame's band
+       session's TCAV sign pairing is reversed against E300's, as on E331), and each + and - frame's band
        statistics at that cut;
     4. the reading from the kept frames with statistics (reading).
     The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference, a cut,

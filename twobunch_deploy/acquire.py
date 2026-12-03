@@ -1,6 +1,6 @@
-"""Frames for one measurement step (S4): every DTOTR2 frame of a capture with the TCAV amplitude and phase readbacks of
+"""Frames for one measurement step: every DTOTR2 frame of a capture with the TCAV amplitude and phase readbacks of
 its pulse, each frame tagged off / + / -, and the + and - frames right after each polarity window began marked to
-drop. S6, S7, S8: every update of the L1, L2, bunch-length and drift PVs during the same capture, and a summary of
+drop. Every update of the L1, L2, bunch-length, drift and beam PVs during the same capture, and a summary of
 each.
 
 The tags are Yiheng Ye's classify_tcav_shots (xtcav.py, after D. Storey's plot_TCAV.m), which the deployed analysis
@@ -26,8 +26,8 @@ PHASE_TOL = 1.0         # deg: + frames are within this of +90, - frames of -90
 OFF_DIP = 0.5           # MV: off frames are more than this below the mean amplitude of the + and - frames
 NEITHER_RUN = 5         # frames: a run of at least this many frames tagged neither ends a polarity window (dropped)
 SENTINEL = -10000.0     # an SCP readback's "no reading" (the LI12-14 subbooster and LI14 klystron PHAS, 11-05)
-# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs (S6, S7), the bunch-length and
-# drift PVs (S8) and the beam PVs (R16)
+# monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs, the bunch-length and
+# drift PVs and the beam PVs
 MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM]
 
 
@@ -39,20 +39,23 @@ class Capture(NamedTuple):
     phase: np.ndarray       # each frame's TCAV phase (deg); likewise
     tags: np.ndarray        # each frame's tag (tag)
     drop: np.ndarray        # True for the + and - frames less than drop_s after their polarity window began (dropped)
+    missing: tuple = ()      # the MONITORED PVs that didn't connect (left out: only the TCAV readbacks must answer)
 
 
 def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     """The camera readbacks, then every frame published during the next `seconds` with the TCAV readbacks of its
     pulse; each frame tagged, and the frames to drop after each flip marked. The PVs in MONITORED are monitored
-    alongside (summarise)."""
+    alongside (summarise); one that doesn't connect is left out and named in `missing` (12-02), as only the TCAV
+    readbacks are needed to read the step."""
     camera = machine.camera_settings()
-    with machine.updates([pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE, *MONITORED]) as updates:
+    tcav = [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
+    with machine.updates([*tcav, *MONITORED], required=tcav) as updates:
         frames = machine.frames(seconds)
-    updates = list(updates)
+    missing, updates = updates.missing, list(updates)
     amplitude, phase = (readback(frames, updates, name) for name in (pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE))
     tags = tag(amplitude, phase)
     return Capture(camera, frames, updates, amplitude, phase, tags,
-                   dropped([f.pulse_id for f in frames], tags, drop_s))
+                   dropped([f.pulse_id for f in frames], tags, drop_s), missing)
 
 
 def readback(frames: list, updates: list, name: str) -> np.ndarray:
@@ -68,7 +71,7 @@ def readback(frames: list, updates: list, name: str) -> np.ndarray:
 
 
 def summarise(updates: list, name: str) -> dict:
-    """The updates of the PV `name` during a capture (S6, S7, S8): how many, the median of the finite ones other than
+    """The updates of the PV `name` during a capture: how many, the median of the finite ones other than
     the SENTINEL (None if none is), the first (the PV's value when the capture began: a monitor's first update is the
     current value) and the last (None if NaN), and how many read exactly 0, how many NaN and how many the SENTINEL. A
     BSA PV reads 0 for a missed shot (TEST_15668's FAST_PACT on 0.6-0.8% of them, which barely move a median), and the

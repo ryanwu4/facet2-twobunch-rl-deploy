@@ -1,4 +1,4 @@
-"""R16: one table per session day from its records, for the analysis after the run. Run here, on the records copied
+"""One table per session day from its records, for the analysis after the run. Run here, on the records copied
 back (from_srv01.sh: the day's _V2 folder and its _S5 step folder); not on the host.
 
     python tools/session_table.py data/srv01/2026-12-03_V2            # writes data/srv01/2026-12-03_V2/table.csv
@@ -9,7 +9,7 @@ One row per event of the day's episode logs, in time order:
   applied it, and from the step record of its reading: validity, the reading, frames kept per polarity, the median
   of every phase, bunch-length, drift and beam PV (charge, energy BPMs, injector RF, laser) over the capture, each
   slow PV read before it (movers, L2 klystrons, laser settings, gun water, collimator), and each polarity's median
-  drive-witness offset on the screen in the first and second halves of the capture (R7: whether the beam was still
+  drive-witness offset on the screen in the first and second halves of the capture (whether the beam was still
   settling after a write);
 - hold: the failed checks and whether they were beam-state ones, with the step record's fields;
 - the episode's start, goal changes, restarts, alerts, and each run's start and stop with its reason.
@@ -27,9 +27,9 @@ CONTROLS = ("L1", "L2")
 
 
 def local(path: str, data: Path) -> Path:
-    """A path recorded on the host (.../data/<day>/<file>), under the copied-back data directory `data`."""
-    parts = Path(path).parts
-    return data.joinpath(*parts[len(parts) - 1 - parts[::-1].index("data") + 1:]) if "data" in parts else Path(path)
+    """A path recorded on the host (<records directory>/<day>/<file>: the repo's data/ before 12-01, TWOBUNCH_DATA
+    since), under the copied-back data directory `data`, which holds the day folders."""
+    return data.joinpath(*Path(path).parts[-2:])
 
 
 def step_fields(path: Path) -> dict:
@@ -48,7 +48,7 @@ def step_fields(path: Path) -> dict:
 
 
 def halves(per_frame: dict | None) -> dict:
-    """R7: each polarity's median drive-witness offset x_d - x_w (um on the screen) over the kept frames of the first
+    """Each polarity's median drive-witness offset x_d - x_w (um on the screen) over the kept frames of the first
     and of the second half of the capture (split at its middle in time); None where a half has none of a polarity."""
     if not per_frame or not per_frame["timestamp"]:
         return {}
