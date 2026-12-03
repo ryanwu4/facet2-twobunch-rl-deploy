@@ -273,15 +273,36 @@ def v7_kept(ours, theirs):
     return kept
 
 
+def april_valley(projection):
+    """The April analysis's energy cut (online/features.valley_threshold): valley() with the NEAREST candidate peak as
+    the partner, where valley() takes the most prominent (12-03)."""
+    from scipy import ndimage, signal
+
+    p = ndimage.gaussian_filter1d(np.asarray(projection, float), 2.0)
+    peaks, _ = signal.find_peaks(p)
+    if len(peaks) < 2:
+        return screen.Valley(None, p, peaks, ())
+    prominence = signal.peak_prominences(p, peaks)[0]
+    top = peaks[np.argmax(prominence)]
+    side = np.sign(np.average(np.arange(len(p)), weights=np.clip(p, 0, None) + 1e-30) - top)
+    candidates = peaks[(np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())]
+    if len(candidates) == 0:
+        return screen.Valley(None, p, peaks, ())
+    low, high = sorted((int(top), int(candidates[np.argmin(np.abs(candidates - top))])))
+    return screen.Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (low, high))
+
+
 @needs_v7
 @pytest.mark.parametrize("run", ["TEST_15668", "E300_15671", "E300_15673"])
-def test_step_readings_equal_v7(yiheng, run):
+def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     """Every step of the run through read_step with v7's inputs (DAQ background, the tags, the run's calibration at
-    30.5 um/px, no drop): the same cut, frame offsets and reading as online_replay_v7_noauto_2026-10-19.
+    30.5 um/px, no drop): the same cut, frame offsets and reading as online_replay_v7_noauto_2026-10-19, with v7's
+    energy cut rule (april_valley; valley() itself departs from it in its partner peak, 12-03).
 
     v7 also dropped the frames whose energy-spectrum fit failed (xtcav.fit_dy_from_shot, which the reading doesn't
     use; v7's n_gate_fail): in those steps the frames v7 lacks are taken out before the reading is compared.
     """
+    monkeypatch.setattr(screen, "valley", april_valley)
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF

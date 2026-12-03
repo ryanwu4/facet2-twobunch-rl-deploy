@@ -74,6 +74,18 @@ def test_valley_and_band_stats():
     assert screen.band_stats(image, x, 299) is None
 
 
+def test_valley_partner_is_the_other_bunch():
+    """A hump inside the drive band, 5-10% of the drive's prominence, on the witness side (12-03): the cut goes between
+    the drive and the witness, the most prominent peak on that side, not between the drive and the nearer hump."""
+    y = np.arange(300.0)
+    projection = (100 * np.exp(-0.5 * ((y - 80) / 5) ** 2) + 12 * np.exp(-0.5 * ((y - 100) / 3) ** 2)
+                  + 40 * np.exp(-0.5 * ((y - 126) / 3) ** 2))
+    valley = screen.valley(projection)
+    assert any(abs(peak - 100) <= 2 for peak in valley.peaks)          # the hump is a peak, and a candidate
+    assert abs(valley.between[0] - 80) <= 1 and abs(valley.between[1] - 126) <= 1
+    assert 104 < valley.cut < 122
+
+
 def test_figures():
     image, x = two_bands(), screen.x_positions(30.5)
     valley = screen.valley(image.sum(axis=1))
@@ -117,7 +129,9 @@ def test_process_equals_daq_classes(run):
 @pytest.mark.parametrize("run", ["TEST_15668", "E300_15673"])
 def test_band_stats_equal_features(run):
     """valley and band_stats against online/features.py on every 10th frame of each run, processed with the
-    step's pedestal: the same cut and the same numbers, with the frame's own cut and with the cut 7 rows off."""
+    step's pedestal: the same cut and the same numbers, with the frame's own cut and with the cut 7 rows off. The cut
+    differs only where valley() picks another partner peak (12-03), in frames with three or more peaks: 15% of these
+    frames (all tags) in E300_15673, whose step cuts it moves on 2 of the 24 valid steps, by 1 and 3 rows."""
     files = sorted((XTCAV / run / "images/DTOTR2").glob("*.h5"))
     if not files:
         pytest.skip(f"needs the DAQ run {XTCAV / run}")
@@ -125,7 +139,7 @@ def test_band_stats_equal_features(run):
     features = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(features)
     x = screen.x_positions(30.5)
-    found = 0
+    found = differ = 0
     for path in files:
         with h5py.File(path) as f:
             crops = np.stack([screen.trained_frame(r.ravel(), MODES["roi"]) for r in f["entry/data/data"][::10]])
@@ -133,7 +147,10 @@ def test_band_stats_equal_features(run):
         for crop in crops:
             processed = screen.process(crop, background)
             cut, _ = features.valley_threshold(processed.sum(axis=1))
-            assert screen.valley(processed.sum(axis=1)).cut == cut
+            ours = screen.valley(processed.sum(axis=1))
+            if ours.cut != cut:
+                differ += 1
+                assert cut is not None and ours.cut is not None and len(ours.peaks) >= 3
             if cut is None:
                 continue
             found += 1
@@ -143,6 +160,7 @@ def test_band_stats_equal_features(run):
                 if ours is not None:
                     np.testing.assert_equal({k: ours[k] for k in theirs}, theirs)
     assert found > 100
+    assert differ <= 0.2 * found
 
 
 @needs_daq
