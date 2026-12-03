@@ -197,7 +197,7 @@ JUPYTER_PATH=$PWD/sim/jupyter pixi run jupyter notebook console.ipynb
 
 Then pick the kernel *Two-bunch flight sim* (Kernel → Change kernel). It is listed only when Jupyter was started with `JUPYTER_PATH` as above.
 
-The kernel attaches before the first cell runs. If no sim is running, it starts one in real time (E331, nominal drift). It then prints `this kernel reads and writes the flight sim, not the machine`. The console's cells don't know `sim`; to use the sim's controls in a cell, run `import sim.flight as sim` first.
+The kernel attaches before the first cell runs. If no sim is running, it starts one in real time (E331, nominal drift), so the first cell can take ten seconds or so. `session.check_env()["data"]` ending in `data/sim` confirms the kernel is on the sim. The console's cells don't know `sim`; to use the sim's controls in a cell, run `import sim.flight as sim` first.
 
 **For fast mode**, start the sim before opening the console. The kernel then uses the running sim. From the checkout's root:
 
