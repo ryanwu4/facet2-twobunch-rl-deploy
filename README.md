@@ -51,6 +51,7 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | `console.ipynb` | The calls for a session at the machine, with its checklists |
 | `commissioning.ipynb` | One section per stage |
 | `tests/` | Offline tests; never imported by the package |
+| `sim/` | The flight sim: offline practice for the console against a simulated machine, with off-nominal scenarios; set-up and use in `sim/README.md` |
 | `tools/session_table.py` | One table per session day from the copied-back records (run here, not on the host) |
 | `docs/next_controller_handshake.md` | What the next controller assumes, its handshake with this runner, and the runner's work list |
 | `docs/shift_crew.md` | How a shift crew runs the trials without Ryan |
