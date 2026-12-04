@@ -86,6 +86,38 @@ def test_valley_partner_is_the_other_bunch():
     assert 104 < valley.cut < 122
 
 
+def hump_frame():
+    """A processed frame like the streaked frames of 12-03: the drive (core at row 75) with its tail running down to row
+    106 and then along it, fading, so that the y projection has a hump at row 106, more prominent than the weak witness
+    at row 128, which is a region of its own 100 columns away. Returns the drive and the witness images."""
+    rows, columns = np.mgrid[0:300, 0:450].astype(float)
+    drive = 100 * np.exp(-0.5 * ((rows - 75) ** 2 + (columns - 250) ** 2) / 8 ** 2)
+    tail = [(row, 250.0) for row in np.arange(75, 106, 0.5)] + [(106.0, column) for column in np.arange(250, 190, -0.5)]
+    for k, (row, column) in enumerate(tail):
+        drive += (3 - 2 * k / len(tail)) * np.exp(-0.5 * ((rows - row) ** 2 + (columns - column) ** 2) / 3 ** 2)
+    witness = 25 * np.exp(-0.5 * ((rows - 128) / 3) ** 2 - 0.5 * ((columns - 150) / 6) ** 2)
+    return drive, witness
+
+
+def test_regions_split_the_bunches():
+    """The hump is part of the drive's region and the witness a region of its own: the cut goes between the hump and
+    the witness, where valley() cuts between the drive's core and the hump (12-03)."""
+    drive, witness = hump_frame()
+    image, x = drive + witness, screen.x_positions(30.5)
+    assert screen.valley(image.sum(axis=1)).cut < 100                     # inside the drive
+    cut = screen.regions(image)
+    assert 106 < cut.between[0] < cut.cut < cut.between[1] == 128
+    assert screen.band_stats(image, x, cut.cut)["frac_d"] == pytest.approx(drive.sum() / image.sum(), abs=1e-3)
+    flipped = screen.regions(image[::-1])                                 # the witness at lower rows
+    assert flipped.between[0] == 299 - 128 and abs(flipped.cut - (299 - cut.cut)) <= 1
+    # no cut: one bunch; no beam; a witness merging with the drive above half its peak
+    rows, columns = np.mgrid[0:300, 0:450].astype(float)
+    drive = 100 * np.exp(-0.5 * ((rows - 75) / 10) ** 2 - 0.5 * ((columns - 250) / 8) ** 2)
+    assert screen.regions(drive).cut is None and screen.regions(np.zeros((300, 450))).cut is None
+    merged = drive + 40 * np.exp(-0.5 * ((rows - 92) / 4) ** 2 - 0.5 * ((columns - 250) / 8) ** 2)
+    assert screen.regions(merged).cut is None
+
+
 def test_figures():
     image, x = two_bands(), screen.x_positions(30.5)
     valley = screen.valley(image.sum(axis=1))
@@ -202,7 +234,7 @@ def test_peek(replay, tmp_path, monkeypatch):
     assert summary["tcav"] == {"tag": tags[-1], "amplitude": readbacks[summary["pulse_id"]][0],
                                "phase": readbacks[summary["pulse_id"]][1]}
     processed = screen.process(pil_crop(data[frame_ids.index(summary["pulse_id"])]), background.image)
-    cut = screen.valley(processed.sum(axis=1)).cut
+    cut = screen.regions(processed).cut
     assert summary["band_stats"] == (None if cut is None else screen.band_stats(processed, screen.x_positions(30.5), cut))
     [record] = tmp_path.glob("*_S3/peek_*.json")
     assert json.loads(record.read_text()) == summary
@@ -223,7 +255,7 @@ def test_processing_test(replay, tmp_path, monkeypatch):
     x = screen.x_positions(30.5)
     for background, got in zip(backgrounds, summary["backgrounds"]):
         processed = [screen.process(c, background.image) for c in crops]
-        cuts = [screen.valley(p.sum(axis=1)).cut for p in processed]
+        cuts = [screen.regions(p).cut for p in processed]
         stats = [screen.band_stats(p, x, c) for p, c in zip(processed, cuts) if c is not None]
         assert got["background"] == background.path and got["cut_found"] == len(stats) / 30
         assert got["intensity_median"] == np.median([p.sum() for p in processed])

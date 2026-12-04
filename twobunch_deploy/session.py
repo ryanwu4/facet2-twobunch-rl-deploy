@@ -298,7 +298,7 @@ def newest(capture, background: Background):
     crop = screen.trained_frame(frame.data, camera)
     start = time.perf_counter()
     processed = screen.process(crop, background.image)
-    valley = screen.valley(processed.sum(axis=1))
+    valley = screen.regions(processed)
     x = screen.x_positions(camera["RESOLUTION"])
     stats = None if valley.cut is None else screen.band_stats(processed, x, valley.cut)
     processing_s = time.perf_counter() - start
@@ -367,7 +367,7 @@ def peek_strip(background: Background, seconds: float = 4, streak_um_per_deg: fl
     x = screen.x_positions(capture.camera["RESOLUTION"])
     crops = np.stack([screen.trained_frame(f.data, capture.camera) for f in capture.frames])
     processed = [screen.process(crop, background.image) for crop in crops]
-    cuts = [screen.valley(image.sum(axis=1)).cut for image in processed]
+    cuts = [screen.regions(image).cut for image in processed]
     stats = [None if cut is None else screen.band_stats(image, x, cut) for image, cut in zip(processed, cuts)]
     pair = None
     plus = [i for i, t in enumerate(capture.tags) if t == "+" and stats[i] is not None]
@@ -416,7 +416,7 @@ def processing_test(backgrounds: list[Background], seconds: float = 10) -> dict:
         for f in frames:
             start = time.perf_counter()
             processed = screen.process(screen.trained_frame(f.data, camera), background.image)
-            cut = screen.valley(processed.sum(axis=1)).cut
+            cut = screen.regions(processed).cut
             stats.append(None if cut is None else screen.band_stats(processed, x, cut))
             seconds_per_frame.append(time.perf_counter() - start)
             intensity.append(float(processed.sum()))

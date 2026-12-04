@@ -6,7 +6,7 @@ The frame processing and the step reading re-implement the parts of Yiheng Ye's 
 preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
 band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
 Tests check them against both on DAQ frames, and the step readings against the v7 replay. The one departure is the
-valley's partner peak (valley(), 12-03).
+energy cut, found from the bunches' regions in the image (regions(), 12-03).
 """
 from __future__ import annotations
 
@@ -48,6 +48,13 @@ MIN_INTENSITY = 1e5             # counts: a valid reading's kept frames of each 
                                 # intensity of at least this: beam on the screen (beam frames 5-9e5; without beam,
                                 # a pedestal leaves about 200 counts of noise, in which the valley rule finds cuts)
 UM_PER_DEG_RF = constants.c / 11.424e9 / 360 * 1e6     # um of z per degree of the X-band TCAV's phase
+
+# The energy cut from the bunches' regions in the image (regions(), 12-03)
+LEVEL_STEP = 0.02   # the level the regions are found above steps down by this fraction of the smoothed frame's maximum
+RESOLVED = 0.5      # the bunches are separate if the drive and witness regions merge below this fraction of the
+                    # witness's peak: resolved at its half maximum. Separate bunches merge at 0.07-0.28 of it (medians
+                    # per step, 12-03 and April's valid steps); TEST_15668's steps 23-28, where the bunches cross in
+                    # time and the spacing passes through 0, at 0.58-0.75
 
 
 def trained_frame(data: np.ndarray, camera: dict) -> np.ndarray:
@@ -132,7 +139,7 @@ class Valley(NamedTuple):
     cut: int | None         # the cut row; None if there is no valley
     smoothed: np.ndarray    # the y projection smoothed by a 2-row Gaussian
     peaks: np.ndarray       # rows of the smoothed projection's peaks
-    between: tuple          # the two peaks the cut lies between; () if there is no valley
+    between: tuple          # the two rows the cut lies between; () if there is no valley
 
 
 def valley(projection: np.ndarray) -> Valley:
@@ -141,6 +148,8 @@ def valley(projection: np.ndarray) -> Valley:
     Smooth the projection by a 2-row Gaussian. Take its most prominent peak and, on the side of the projection's
     centre of mass, the most prominent other peak with at least 5% of that prominence. The cut is the row between
     them where the smoothed projection is lowest.
+
+    The step cut uses regions() instead (12-03); this 1D rule stays for the comparisons with the April analysis.
 
     The April DAQ analysis (online/features.valley_threshold) took the nearest such peak instead. On 12-03 a hump
     inside the drive band, 5-8% of the top prominence, was that nearest peak in up to 90% of the frames, and the cut
@@ -163,6 +172,48 @@ def valley(projection: np.ndarray) -> Valley:
     near = peaks[candidate][np.argmax(prominence[candidate])]
     low, high = sorted((int(top), int(near)))
     return Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (int(top), int(near)))
+
+
+def regions(frame: np.ndarray) -> Valley:
+    """The energy cut on a processed frame, from the drive's and the witness's regions in the image.
+
+    Smooth the frame by a 2-pixel Gaussian and lower a level from its maximum in steps of LEVEL_STEP of it; the pixels
+    above a level form connected regions. At the level where the second-largest region holds the most intensity, the
+    largest region is the drive and the second the witness: the witness just before it merges with the drive. The
+    bunches are merged, and there is no cut, if no level splits the frame or if they merge at RESOLVED or more of the
+    witness's peak. The cut is the lowest point of the smoothed y projection (as in valley()) from the row where the
+    two regions meet to the witness's peak row.
+
+    On 12-03 the TCAV's energy kick piled the drive's tail into a hump in the y projection, a peak as prominent as the
+    witness's: valley() cut between the drive's core and the hump in up to 90% of the frames, and readings with the
+    drive fraction 0.53-0.68 and the spacing 20-40 um low passed every check. In the image the hump is part of the
+    drive's region, and the witness is a region of its own. The deployed policy trained on the bunches' true split
+    (split: tags), so the cut's only job is to find it.
+    """
+    image = ndimage.gaussian_filter(np.asarray(frame, float), 2.0)
+    p = ndimage.gaussian_filter1d(np.asarray(frame, float).sum(axis=1), 2.0)
+    peaks, _ = signal.find_peaks(p)
+    split, most = None, 0.0
+    for level in np.arange(1 - LEVEL_STEP, 0, -LEVEL_STEP) * image.max():
+        labels, n = ndimage.label(image > level)
+        if n > 1:
+            second = np.sort(ndimage.sum_labels(image, labels, np.arange(1, n + 1)))[-2]
+            if second > most:
+                split, most = level, second
+    if split is None:
+        return Valley(None, p, peaks, ())
+    labels, n = ndimage.label(image > split)
+    order = np.argsort(ndimage.sum_labels(image, labels, np.arange(1, n + 1))) + 1
+    drive, witness = (np.where(labels == order[k], image, 0.0) for k in (-1, -2))
+    if split >= RESOLVED * witness.max():
+        return Valley(None, p, peaks, ())
+    drive_rows, witness_rows = np.flatnonzero(drive.any(axis=1)), np.flatnonzero(witness.any(axis=1))
+    peak = int(np.argmax(witness.sum(axis=1)))
+    if peak > np.argmax(drive.sum(axis=1)):         # the witness at higher rows than the drive
+        low, high = int(min(drive_rows[-1], witness_rows[0])), peak
+    else:
+        low, high = peak, int(max(drive_rows[0], witness_rows[-1]))
+    return Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (low, high))
 
 
 def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
@@ -252,10 +303,10 @@ def shift_rows(image: np.ndarray, shifts: np.ndarray) -> np.ndarray:
 
 def step_cut(frames: list[np.ndarray]) -> int | None:
     """The step's energy cut, for its +V and -V frames, from one polarity's frames (processed, row-corrected;
-    read_step's cut_polarity): the median of the frames' own valley cuts, rounded; None if fewer than half of them have
-    one (online/features.step_cut). The other polarity's own valley can lock onto another dip: the TCAV's energy kick
+    read_step's cut_polarity): the median of the frames' own cuts (regions()), rounded; None if fewer than half of them
+    have one (online/features.step_cut). The other polarity's own cut can lock onto another dip: the TCAV's energy kick
     changes sign with the polarity."""
-    cuts = [c for c in (valley(frame.sum(axis=1)).cut for frame in frames) if c is not None]
+    cuts = [c for c in (regions(frame).cut for frame in frames) if c is not None]
     if not cuts or 2 * len(cuts) < len(frames):
         return None
     return int(round(float(np.median(cuts))))
