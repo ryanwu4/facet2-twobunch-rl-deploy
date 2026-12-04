@@ -83,6 +83,33 @@ def test_budget_used_up_is_a_result(armed, monkeypatch):     # noqa: F811
         assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
 
 
+@needs_daq
+def test_block_waits_out_drops(armed, monkeypatch):     # noqa: F811
+    """Readings held for a drop in the drive fraction (12-03) are retried in a trial like acquisition holds: more than
+    ALERT_HOLDS of them in a row don't stop the block."""
+    n = len(plan.CONTROLLERS)
+    feed(monkeypatch, *[fake(150.0 + i % 3, fraction=0.8) for i in range(5)],
+         *[fake(150.0, fraction=0.5) for _ in range(advise.ALERT_HOLDS + 1)],
+         *[fake(150.0 + i % 3, fraction=0.8) for i in range(2 + (n - 1) * (1 + plan.PROPOSALS))])
+    trials = plan.block(None, 1100.0, seed=7)
+    assert [t["stop"] for t in trials] == ["the end of the schedule"] * n
+    log = [json.loads(line) for line in open(trials[0]["episode_log"])]
+    assert [e["beam_state"] for e in log if "held" in e] == [False] * (advise.ALERT_HOLDS + 1)
+
+
+def test_a_drop_is_not_a_valid_step(monkeypatch):
+    """A reading held for a drop in the drive fraction counts neither for a trial's goal nor as its first step: plan
+    takes another, as for any invalid reading."""
+    feed(monkeypatch, *[fake(fraction=0.8) for _ in range(5)], fake(160.0, fraction=0.5),
+         *[fake(fraction=0.8) for _ in range(3)], fake(160.0, fraction=0.5), fake(fraction=0.8))
+    for _ in range(5):
+        advise.step(None, 1100.0)
+    plan._record_goal(None, 1100.0, "A", 15, "+")             # the drop, then three that pass
+    assert len(advise._readings) == 9 and advise._goals()["A"]["bunch_spacing"] == pytest.approx(150e-6)
+    plan._valid_step(None, 1100.0, 15, "+")                   # the drop, then one that passes
+    assert len(advise._readings) == 11 and advise._readings[-1]["values"] is not None
+
+
 def test_a_hold_waits_for_its_beam(monkeypatch):
     """A hold or a watch waits for a valid reading to start for as long as it would run (12-02): more unreadable
     steps than RETRIES + 1 within its minutes are waited out; a block's start gives up after RETRIES + 1."""

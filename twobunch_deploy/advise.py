@@ -24,8 +24,10 @@ bookkeeping (controller.py): a declined, expired, unanswered or shadow proposal 
 L2: the multiknob delta, not written below MIN_L2_MOVE and then 0). A proposal is clipped to the session's budget, as
 training's knob window clipped actions. An invalid reading gets no proposal and the episode doesn't advance (a hold).
 A reading with the witness ahead of the drive (negative spacing) is held too: the policy was trained only with it
-trailing. After ALERT_HOLDS holds in a row with a beam-state fault (the beam itself unreadable, not the
-acquisition) it alerts, and the operator decides; nothing is undone. Goals outside the policy's trained ranges are
+trailing. So is one whose drive charge fraction drops more than FRACTION_DROP below the recent median (the energy cut
+in the drive's tail, 12-03), as an acquisition fault; the median follows a lasting change. After ALERT_HOLDS holds in
+a row with a beam-state fault (the beam itself unreadable, not the acquisition) it alerts, and the operator decides;
+nothing is undone. Goals outside the policy's trained ranges are
 recorded with a warning. Each proposal logs the time since the reading the episode last advanced on. After
 the policy's episode length the episode restarts on the same goal.
 """
@@ -49,17 +51,26 @@ MIN_L2_MOVE = 0.02      # deg: a smaller L2 change isn't written (under the mult
 KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
 ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
-                        # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults.
+                        # unreadable; the others (frames, row-correction reference, intensity, the drive fraction's
+                        # drop) are acquisition faults.
                         # A hold is a beam-state hold only if the step had its beam: MIN_FRAMES tagged frames of each
                         # polarity, a reference and the intensity. With no beam or no frames of a polarity the cut and
                         # spacing fail too, and a beam trip isn't our moves (12-02). (The frames checks count frames
                         # with band statistics, which merged bands don't have: they can't tell the two apart.)
 ACQUISITION_ERRORS = (TimeoutError, session.NoFrames)  # a step that raises one of these is an acquisition hold in run()
                         # (a TCAV or camera readback that didn't answer, no frames): no reading, take another step
+FRACTION_READINGS = 5   # a reading whose drive charge fraction is more than FRACTION_DROP below the median of the
+FRACTION_DROP = 0.1     # last FRACTION_READINGS that passed is held, as an acquisition fault: the energy cut in the
+FRACTION_FOLLOW = 10    # drive's tail (12-03). The split is the laser's, which our moves don't change. No check with
+                        # fewer (a new kernel); after FRACTION_FOLLOW such holds in a row the median follows them (the
+                        # split changed)
 
 _policy: controller.Policy | None = None
-_readings: list[dict] = []          # this kernel's step()s: the Reading, its features (None if invalid), the writes
-                                    # sent before and after it (actuate.writes)
+_readings: list[dict] = []          # this kernel's step()s: the Reading, its features (None if invalid or held for a
+                                    # drop), the drop's failed check, the writes sent before and after it
+                                    # (actuate.writes)
+_fractions: list[float] = []        # the drive charge fractions of the readings that passed, for the median
+_dropped: list[float] = []          # those held for a drop since the last that passed
 _episode: dict | None = None        # goal, the policy's inputs, the reading they are at, the last decision's outcome
 _proposal: dict | None = None       # the latest proposal
 
@@ -130,15 +141,40 @@ def pre_shift(entered: dict) -> dict:
 
 def step(background, streak_um_per_deg: float, seconds: float = 15, cut_polarity: str = "+") -> session.Reading:
     """session.step(), remembered for record_goal() and propose() with when it began and the writes sent before and
-    after it. Only the latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which
-    over a day's steps would fill the kernel's memory (12-02); the step's files on disk keep them all."""
+    after it. A valid reading with a drop in its drive charge fraction (_drop()) is held like an invalid one. Only the
+    latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which over a day's steps
+    would fill the kernel's memory (12-02); the step's files on disk keep them all."""
     before, began = actuate.writes, time.time()
     reading = session.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
     if _readings:
         _readings[-1]["reading"] = _readings[-1]["reading"]._replace(medians={}, updates=[])
-    _readings.append({"reading": reading, "values": values(reading), "writes": (before, actuate.writes),
-                      "began": began})
+    entry = {"reading": reading, "values": values(reading), "drop": None, "writes": (before, actuate.writes),
+             "began": began}
+    if entry["values"] is not None:
+        entry["drop"] = _drop(entry["values"]["drive_charge_fraction"])
+        entry["values"] = None if entry["drop"] else entry["values"]
+    _readings.append(entry)
     return reading
+
+
+def _drop(fraction: float) -> str | None:
+    """The failed check if the drive charge fraction `fraction` is more than FRACTION_DROP below the median of the
+    last FRACTION_READINGS that passed, else None (also with fewer). After FRACTION_FOLLOW held in a row, the median
+    follows them first (printed, and logged in a running episode)."""
+    if len(_dropped) >= FRACTION_FOLLOW:
+        print(f"drive fraction: {len(_dropped)} readings in a row held for a drop; the median follows them")
+        if _episode is not None:
+            _log({"fraction_follows": list(_dropped)})
+        _fractions.extend(_dropped)
+        _dropped.clear()
+    median = float(np.median(_fractions[-FRACTION_READINGS:])) if len(_fractions) >= FRACTION_READINGS else None
+    if median is not None and fraction < median - FRACTION_DROP:
+        _dropped.append(fraction)
+        return (f"drive fraction >= the median of the last {FRACTION_READINGS} - {FRACTION_DROP} "
+                f"({fraction:.3f}, median {median:.3f})")
+    _fractions.append(fraction)
+    _dropped.clear()
+    return None
 
 
 def checks(reading: session.Reading) -> dict:
@@ -455,6 +491,7 @@ def _hold(e: dict, latest: dict) -> None:
     beam itself is unreadable, in a step that had its beam (BEAM_STATE), counts towards the alert (a valid reading resets
     the count), at ALERT_HOLDS."""
     failed = [check for check, ok in checks(latest["reading"]).items() if not ok]
+    failed += [latest["drop"]] if latest["drop"] else []
     record = latest["reading"].record
     had_beam = (all(record.get("polarity", {}).get(sign, {}).get("frames", 0) >= screen.MIN_FRAMES for sign in "+-")
                 and not any(c == "row-correction reference" or c.startswith("beam: median intensity") for c in failed))
