@@ -1,6 +1,7 @@
 """monitor.py, the monitor notebook's views (12-02): trials, scores and figures read back from the records the console's
 calls write (advise's episode logs and plan's lines, made here unarmed with stand-in readings); the write lock's status;
 the newest step's figure and the session's health from a real step on the soft IOC."""
+import datetime
 import itertools
 import json
 import time
@@ -66,6 +67,23 @@ def test_trials_scores_and_figures(monkeypatch, capsys):
         [f"{t['time']:%H%M%S}_{t['kind']}_{t['controller']}.png" for t in tr] +
         [f"{tr[3]['time']:%H%M%S}_watch_mbrl_series.png", "block_2026-12-03T140000.png"])
     assert monitor.save_finished() == [] and (written[0].parent / "trials.csv").exists()
+
+
+def test_trials_after_midnight(monkeypatch):
+    """A kernel keeps its first day's plan log, so trials after midnight are logged in the day before's folder: they
+    are found (12-04). By default only the last WINDOW_HOURS' trials are listed, and a logged trial older than that is
+    not taken for a running one."""
+    block(monkeypatch)
+    plan_log = next(session.DATA.glob("*_V2/plan_*.jsonl"))
+    yesterday = session.DATA / f"{datetime.date.today() - datetime.timedelta(days=1)}_V2"
+    yesterday.mkdir()
+    lines = [json.loads(line) for line in plan_log.read_text().splitlines()]
+    lines[0]["time"] = (datetime.datetime.now() - datetime.timedelta(hours=monitor.WINDOW_HOURS + 1)).isoformat()
+    (yesterday / plan_log.name).write_text("".join(json.dumps(line) + "\n" for line in lines))
+    plan_log.unlink()
+    assert [(t["kind"], t["controller"]) for t in monitor.trials()] == [("return", "es"), ("return", "none"),
+                                                                       ("watch", "mbrl")]
+    assert len(monitor.trials(since="all")) == 4
 
 
 def test_running_trial_and_status(monkeypatch, tmp_path):

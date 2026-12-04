@@ -2,8 +2,8 @@
 (session.DATA), so a second kernel can draw it while the console's kernel runs a trial. It never arms and writes
 nothing to the machine; it saves only its own figures and table, under <day>_V2/plots/.
 
-  live()             every 30 s: the status line, the newest step's figure and today's convergence; saves each
-                     finished trial's figures and the day's table
+  live()             every 30 s: the status line, the newest step's figure and the convergence of the last
+                     WINDOW_HOURS; saves each finished trial's figures and the table
   status()           armed or not and by whom, our net move, the running trial and its progress, the last step
   trials(...)        the plan's trials, and the one running, with their proposals (plan and episode logs)
   table(...)         one row per trial: its score (mean spacing error), the fraction within 10 um, holds, clips, ...
@@ -39,6 +39,7 @@ PANELS = {"spacing": "spacing error (um)", "sigma_z": "drive sigma_z error (um)"
 # four detune directions (um).
 EXPECTED = {"mbrl": (15.9, 19.8), "es": (23.1, 42.9), "none": (28.9, 63.4)}
 WITHIN_UM = 10.0
+WINDOW_HOURS = 12           # the views' default window: a night shift stays in view across midnight (12-04)
 NC_PER_ELECTRON = 1.602176634e-10
 
 _steps: dict = {}           # step records read so far, by path (they don't change once written)
@@ -47,9 +48,9 @@ _steps: dict = {}           # step records read so far, by path (they don't chan
 # --- reading the records ---------------------------------------------------------------------------------------
 
 def _since(since) -> datetime.datetime:
-    """`since` as a datetime: None is today's midnight, "all" the beginning; a date or "YYYY-MM-DD HH:MM" string."""
+    """`since` as a datetime: None is WINDOW_HOURS ago, "all" the beginning; a date or "YYYY-MM-DD HH:MM" string."""
     if since is None:
-        return datetime.datetime.combine(datetime.date.today(), datetime.time())
+        return datetime.datetime.now() - datetime.timedelta(hours=WINDOW_HOURS)
     if since == "all":
         return datetime.datetime.min
     if isinstance(since, datetime.datetime):
@@ -144,12 +145,13 @@ def _episode(path: Path) -> dict:
 
 
 def trials(since=None, kinds=None, controller=None, goal=None) -> list[dict]:
-    """The trials since `since` (None: today; "all"; "YYYY-MM-DD HH:MM"), oldest first: each plan-log line with its
-    episode, then the trial running now if there is one (running True, from the newest episode log with a run started
-    and not stopped). Filters: `kinds` ("return", "hold", "watch"), `controller`, `goal`."""
+    """The trials since `since` (None: the last WINDOW_HOURS; "all"; "YYYY-MM-DD HH:MM"), oldest first: each plan-log
+    line with its episode, then the trial running now if there is one (running True, from the newest episode log with
+    a run started and not stopped). Filters: `kinds` ("return", "hold", "watch"), `controller`, `goal`."""
     start = _since(since)
     out, logged = [], set()
-    for folder in _folders("V2", start):
+    # every day's plan logs: a kernel keeps its first day's, so a trial after midnight is in the day before's (12-04)
+    for folder in _folders("V2", _since("all")):
         for plan in sorted(folder.glob("plan_*.jsonl")):
             for line in _jsonl(plan):
                 t = datetime.datetime.fromisoformat(line["time"])
@@ -206,8 +208,8 @@ def score(trial: dict) -> dict:
 
 
 def table(trial_list: list[dict] | None = None, since=None, path: Path | None = None, show: bool = True) -> list[dict]:
-    """One row per trial (today's by default), printed (unless not `show`); written as CSV to `path` if given. Returns
-    the rows."""
+    """One row per trial (the last WINDOW_HOURS' by default), printed (unless not `show`); written as CSV to `path`
+    if given. Returns the rows."""
     rows = []
     for t in trial_list if trial_list is not None else trials(since):
         d = t.get("detune") or {}
@@ -255,9 +257,10 @@ def _latest_block(trial_list: list[dict]) -> set:
 
 def convergence(trial_list: list[dict] | None = None, show=("spacing", "sigma_z", "cost", "moves"), since=None,
                 controller=None, goal=None):
-    """Each trial's errors, goal cost and net moves against proposal number: today's return trials by default (and the
-    one running), faded, the latest block's bold, each controller's median (over 2 or more trials) dashed. `show`: any
-    of "spacing", "sigma_z", "cost", "L1", "L2" ("moves" is both L1 and L2). Returns the figure."""
+    """Each trial's errors, goal cost and net moves against proposal number: the return trials of the last
+    WINDOW_HOURS by default (and the one running), faded, the latest block's bold, each controller's median (over 2 or
+    more trials) dashed. `show`: any of "spacing", "sigma_z", "cost", "L1", "L2" ("moves" is both L1 and L2). Returns
+    the figure."""
     import matplotlib.pyplot as plt
 
     if trial_list is None:
@@ -291,8 +294,8 @@ def convergence(trial_list: list[dict] | None = None, show=("spacing", "sigma_z"
     handles += [plt.Line2D([], [], color="k", lw=2, ls="--", label="median"),
                 plt.Line2D([], [], color="k", lw=2.2, marker="o", ms=3, label="latest block")]
     axes[0, 0].legend(handles=handles, fontsize=8, ncol=len(handles), loc="upper right")
-    axes[0, 0].set_title(f"{len(trial_list)} trials" + (f" since {_since(since):%m-%d %H:%M}" if since else " today"),
-                         fontsize=9)
+    window = f" since {_since(since):%m-%d %H:%M}" if since else f" in the last {WINDOW_HOURS} h"
+    axes[0, 0].set_title(f"{len(trial_list)} trials{window}", fontsize=9)
     fig.tight_layout()
     return fig
 
@@ -404,9 +407,9 @@ def _step_files(since: datetime.datetime) -> list[tuple[datetime.datetime, Path]
 
 
 def health(since=None, hours: float | None = None):
-    """Over the session (today, `since`, or the last `hours`), from each step's record: the injector charge, BC11 and
-    BC14 bunch length (percent from their medians), the L1 phase readbacks and setpoints, the L2 setpoints, and each
-    step's validity and period; the trials shaded by controller. Returns the figure."""
+    """Over the session (the last WINDOW_HOURS, `since`, or the last `hours`), from each step's record: the injector
+    charge, BC11 and BC14 bunch length (percent from their medians), the L1 phase readbacks and setpoints, the L2
+    setpoints, and each step's validity and period; the trials shaded by controller. Returns the figure."""
     import matplotlib.pyplot as plt
 
     start = datetime.datetime.now() - datetime.timedelta(hours=hours) if hours else _since(since)
@@ -567,8 +570,8 @@ def save_finished(since=None) -> list[Path]:
 def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save: bool = True,
          iterations: int | None = None) -> None:
     """Redraws every `every_s` until the kernel is interrupted (or for `iterations`): the status line, the newest step's
-    figure, and today's convergence (`show` as in convergence()); with `save`, the finished trials' figures and the
-    table (save_finished)."""
+    figure, and the last WINDOW_HOURS' convergence (`show` as in convergence()); with `save`, the finished trials'
+    figures and the table (save_finished)."""
     import matplotlib.pyplot as plt
     from IPython.display import clear_output, display
 
