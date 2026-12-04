@@ -39,6 +39,13 @@ SENS_ROWS = 2       # rows: the cut-sensitivity offsets move the cut by this muc
 
 # The row correction (xtcav.py's build_off_reference, fit_row_distortion, compute_distortion_shifts, apply_row_shift)
 ROW_SIGNAL = 0.005  # a row of the off reference is fitted if it holds more than this fraction of its intensity
+UNSTREAKED_X_RMS = 0.6e-3    # m: an off frame goes into the reference only if its beam's x RMS is below this, i.e.
+                            # unstreaked (0.2-0.4 mm on 12-03). Frames tagged off in the TCAV's on/off transitions are
+                            # partly streaked (0.6-4.4 mm), and their streaked light made rows of the reference fit at the
+                            # crop's edge, which smeared the drive and read sigma_z 60-155 um (12-03)
+MIN_UNSTREAKED = 3          # with fewer unstreaked off frames than this, all of them are used
+MAX_SHIFT_SPAN = 90         # columns: a valid reading's reference shifts its rows by a span of at most this. On 12-03,
+                            # 95 % of the steps spanned 47 or less and every broken reference 123-258
 
 # The step reading (online/features.py's step_cut and step_features, with xtcav_online_replay.py's settings)
 MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy's training drew 15-35)
@@ -370,17 +377,20 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
        session's TCAV sign pairing is reversed against E300's, as on E331), and each + and - frame's band
        statistics at that cut;
     4. the reading from the kept frames with statistics (reading).
-    The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference, a cut,
-    |spacing| above SPACING_FLOOR and the edge fraction below EDGE_MAX (these two v7's own rule), and beam: each
-    polarity's kept frames have a median summed intensity of at least MIN_INTENSITY. Without a reference the + and -
-    frames are read uncorrected, and the reading is invalid.
+    The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference whose row
+    shifts span at most MAX_SHIFT_SPAN columns, a cut, |spacing| above SPACING_FLOOR and the edge fraction below
+    EDGE_MAX (these two v7's own rule), and beam: each polarity's kept frames have a median summed intensity of at
+    least MIN_INTENSITY. Without a reference the + and - frames are read uncorrected, and the reading is invalid. The
+    reference is made from the unstreaked off frames (beam x RMS below UNSTREAKED_X_RMS), or from all of them if fewer
+    than MIN_UNSTREAKED are (v7 used all; 12-03).
 
     `crops` are the hand crops, `tags` and `drop` from acquire, `x` each column's x (m, x_positions) and
     `streak_um_per_deg` the TCAV calibration at x's pixel size.
     """
     processed = {i: process(crop, background) for i, (crop, t) in enumerate(zip(crops, tags)) if t in ("+", "-", "off")}
     off = [processed[i] for i in processed if tags[i] == "off"]
-    reference = row_reference(off) if off else None
+    unstreaked = [image for image in off if (x_rms(image, x) or np.inf) < UNSTREAKED_X_RMS]
+    reference = row_reference(unstreaked if len(unstreaked) >= MIN_UNSTREAKED else off) if off else None
     # frame index -> processed frame; the + and - frames corrected
     frames = {i: image if reference is None or tags[i] == "off" else shift_rows(image, reference.shifts)
               for i, image in processed.items()}
@@ -395,6 +405,8 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     checks = {f"+ frames >= {MIN_FRAMES}": len(good["+"]) >= MIN_FRAMES,
               f"- frames >= {MIN_FRAMES}": len(good["-"]) >= MIN_FRAMES,
               "row-correction reference": reference is not None,
+              f"row-correction shift span <= {MAX_SHIFT_SPAN} columns":
+                  reference is None or float(np.ptp(reference.shifts)) <= MAX_SHIFT_SPAN,
               "step cut": cut is not None,
               f"|spacing| > {1e6 * SPACING_FLOOR:.0f} um":
                   result is not None and abs(result["spacing"]) > SPACING_FLOOR,

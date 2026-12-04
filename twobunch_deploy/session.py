@@ -529,7 +529,9 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         fitted = np.isfinite(read.reference.centroids)
         shifts = read.reference.shifts[fitted]
         widths = [1e3 * w for w, t in zip(read.x_rms, capture.tags) if t == "off" and w is not None]
-        reference = {"off_frames": int(np.sum(capture.tags == "off")), "rows_fitted": int(fitted.sum()),
+        reference = {"off_frames": int(np.sum(capture.tags == "off")),
+                     "unstreaked_off_frames": sum(w < 1e3 * screen.UNSTREAKED_X_RMS for w in widths),
+                     "rows_fitted": int(fitted.sum()),
                      "shift_columns": {"min": float(shifts.min()), "max": float(shifts.max())},
                      "off_x_rms_mm": {"median": float(np.median(widths)), "max": max(widths)}}
     polarity = {}

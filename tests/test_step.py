@@ -303,6 +303,7 @@ def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     use; v7's n_gate_fail): in those steps the frames v7 lacks are taken out before the reading is compared.
     """
     monkeypatch.setattr(screen, "regions", lambda frame: april_valley(frame.sum(axis=1)))
+    monkeypatch.setattr(screen, "UNSTREAKED_X_RMS", np.inf)        # v7 made the reference from every off frame
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF
