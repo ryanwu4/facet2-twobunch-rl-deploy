@@ -13,6 +13,31 @@ def test_pulse_id_steps():
         {0: 1, 35: 1, 36: 4, 37: 1, 72: 1}
 
 
+def test_frames_unsubscribe_on_interrupt(monkeypatch):
+    """An interrupt (Ctrl-C) during a capture still drops the camera subscription (12-03: an interrupted capture kept
+    it, and every frame after it piled up in its list until the kernel died)."""
+    import pytest
+
+    made = []
+
+    class PV:
+        def __init__(self, name, auto_monitor=None, callback=None):
+            self.disconnected = False
+            made.append(self)
+
+        def disconnect(self):
+            self.disconnected = True
+
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(machine.epics, "PV", PV)
+    monkeypatch.setattr(machine.time, "sleep", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        machine.frames(15)
+    assert len(made) == 1 and made[0].disconnected
+
+
 @needs_daq
 def test_frames(replay):
     data, frame_ids = daq()

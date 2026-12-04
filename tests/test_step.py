@@ -140,7 +140,7 @@ def test_read_step():
     # only off frames, as on parasitic beam: the reference is still built
     r = screen.read_step(crops[:2], tags[:2], drop[:2], background, X, 1100.0)
     assert r.reference is not None and r.cut is None and r.reading is None and r.medians == {}
-    assert [k for k, ok in r.checks.items() if not ok] == list(r.checks)[:2] + ["step cut"] + list(r.checks)[4:]
+    assert [k for k, ok in r.checks.items() if not ok] == [k for k in r.checks if not k.startswith("row-correction")]
 
 
 def test_read_step_cut_polarity():
@@ -303,6 +303,7 @@ def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     use; v7's n_gate_fail): in those steps the frames v7 lacks are taken out before the reading is compared.
     """
     monkeypatch.setattr(screen, "regions", lambda frame: april_valley(frame.sum(axis=1)))
+    monkeypatch.setattr(screen, "MIN_UNSTREAKED", 10 ** 9)          # v7 made the reference from every off frame
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF
