@@ -61,7 +61,7 @@ def two_bands(offset=0):
 
 
 def test_step_cut():
-    cut = screen.valley(two_bands().sum(axis=1)).cut
+    cut = screen.regions(two_bands()).cut
     assert screen.step_cut([two_bands()] * 2 + [np.zeros((300, 450))] * 2) == cut     # half have a valley
     assert screen.step_cut([two_bands()] + [np.zeros((300, 450))] * 2) is None   # fewer than half
     assert screen.step_cut([]) is None
@@ -106,7 +106,7 @@ def test_read_step():
     r = screen.read_step(crops, tags, drop, background, X, 1100.0)
     assert all(r.checks.values()) and r.reference is not None
     kept = screen.shift_rows(screen.process(crops[22], background), r.reference.shifts)
-    assert r.cut == screen.valley(kept.sum(axis=1)).cut and np.array_equal(r.medians["+"], kept)
+    assert r.cut == screen.regions(kept).cut and np.array_equal(r.medians["+"], kept)
     assert r.reading["spacing"] == pytest.approx(80 * 30.5e-6 / (2 * 1100.0 / screen.UM_PER_DEG_RF))
     assert [s is not None for s in r.stats] == [t in ("+", "-") for t in tags]    # dropped frames too
     assert set(r.medians) == {"+", "-"}
@@ -297,12 +297,12 @@ def april_valley(projection):
 def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     """Every step of the run through read_step with v7's inputs (DAQ background, the tags, the run's calibration at
     30.5 um/px, no drop): the same cut, frame offsets and reading as online_replay_v7_noauto_2026-10-19, with v7's
-    energy cut rule (april_valley; valley() itself departs from it in its partner peak, 12-03).
+    energy cut rule on each frame's y projection (april_valley; the step cut itself departs from it, regions(), 12-03).
 
     v7 also dropped the frames whose energy-spectrum fit failed (xtcav.fit_dy_from_shot, which the reading doesn't
     use; v7's n_gate_fail): in those steps the frames v7 lacks are taken out before the reading is compared.
     """
-    monkeypatch.setattr(screen, "valley", april_valley)
+    monkeypatch.setattr(screen, "regions", lambda frame: april_valley(frame.sum(axis=1)))
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF

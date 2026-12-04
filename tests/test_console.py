@@ -64,7 +64,7 @@ def test_watch(replay, tmp_path, monkeypatch):
     assert order == sorted(order)                                     # newest frames, in time
     for look in looks:
         processed = screen.process(pil_crop(data[frame_ids.index(look["pulse_id"])]), background.image)
-        cut = screen.valley(processed.sum(axis=1)).cut
+        cut = screen.regions(processed).cut
         stats = None if cut is None else screen.band_stats(processed, screen.x_positions(30.5), cut)
         assert look["x_d - x_w"] == (None if stats is None else stats["x_d"] - stats["x_w"])
     [record] = tmp_path.glob("*_S3/watch_*.json")
@@ -89,7 +89,7 @@ def test_peek_strip(replay, tmp_path, monkeypatch):
                for crop, p in zip(saved["crops"], frames["pulse_id"]))
     x = screen.x_positions(MODES["step"]["RESOLUTION"])
     processed = [screen.process(crop, background.image) for crop in saved["crops"]]
-    cuts = [screen.valley(image.sum(axis=1)).cut for image in processed]
+    cuts = [screen.regions(image).cut for image in processed]
     assert frames["cut"] == cuts
     assert frames["band_stats"] == [None if c is None else screen.band_stats(image, x, c)
                                     for image, c in zip(processed, cuts)]
