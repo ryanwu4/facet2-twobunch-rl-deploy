@@ -51,6 +51,11 @@ MAX_SHIFT_SPAN = 90         # columns: a valid reading's reference shifts its ro
 MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy's training drew 15-35)
 SPACING_FLOOR = 60e-6           # m: a valid reading's |spacing| is above this
 EDGE_MAX = 0.01                 # a valid reading's edge fraction is below this
+POLARITY_AGREE = 0.5            # a valid reading's + and - drive-witness offsets differ in size by at most this
+                                # fraction of their mean size. The streak flips their sign, not their size. On 12-03/04,
+                                # 1649 of 1715 valid steps differed by under 0.2, April's 43 by at most 0.23; the 9
+                                # above 0.5 read spacing 18-251 um low against their neighbours (05:39 12-04: + 2.27 mm,
+                                # - 0.06 mm, the controller's reading 105 um low)
 MIN_INTENSITY = 1e5             # counts: a valid reading's kept frames of each polarity have a median summed
                                 # intensity of at least this: beam on the screen (beam frames 5-9e5; without beam,
                                 # a pedestal leaves about 200 counts of noise, in which the valley rule finds cuts)
@@ -326,7 +331,8 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     - drive_sigma_z: the square root of the mean of the two drive x variances, over |S| (screen resolution included);
     - drive_charge_fraction: the mean of the two;
     - edge_frac: the larger of the two;
-    - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower.
+    - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower;
+    - polarity_disagreement: how much the sizes of the + and - offsets differ, over their mean size.
     The streak S, screen m per m of z, is the calibration `streak_um_per_deg` (at the pixel size of x) over
     UM_PER_DEG_RF; +V streaks by +S and -V by -S. Lengths in m.
     """
@@ -343,7 +349,9 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
             "drive_sigma_z": float(np.sqrt(0.5 * (median(plus, "var_d") + median(minus, "var_d")))) / abs(streak),
             "drive_charge_fraction": 0.5 * (median(plus, "frac_d") + median(minus, "frac_d")),
             "edge_frac": max(median(plus, "edge_frac"), median(minus, "edge_frac")),
-            "cut_sens": 0.5 * abs(hi - lo)}
+            "cut_sens": 0.5 * abs(hi - lo),
+            "polarity_disagreement": abs(abs(offset_plus) - abs(offset_minus))
+            / max(0.5 * (abs(offset_plus) + abs(offset_minus)), 1e-30)}
 
 
 def x_rms(image: np.ndarray, x: np.ndarray) -> float | None:
@@ -379,10 +387,11 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     4. the reading from the kept frames with statistics (reading).
     The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference whose row
     shifts span at most MAX_SHIFT_SPAN columns, a cut, |spacing| above SPACING_FLOOR and the edge fraction below
-    EDGE_MAX (these two v7's own rule), and beam: each polarity's kept frames have a median summed intensity of at
-    least MIN_INTENSITY. Without a reference the + and - frames are read uncorrected, and the reading is invalid. The
-    reference is made from the unstreaked off frames (beam x RMS below UNSTREAKED_X_RMS), or from all of them if fewer
-    than MIN_UNSTREAKED are (v7 used all; 12-03).
+    EDGE_MAX (these two v7's own rule), the + and - offsets' sizes within POLARITY_AGREE of each other (12-04), and
+    beam: each polarity's kept frames have a median summed intensity of at least MIN_INTENSITY. Without a reference the
+    + and - frames are read uncorrected, and the reading is invalid. The reference is made from the unstreaked off
+    frames (beam x RMS below UNSTREAKED_X_RMS), or from all of them if fewer than MIN_UNSTREAKED are (v7 used all;
+    12-03).
 
     `crops` are the hand crops, `tags` and `drop` from acquire, `x` each column's x (m, x_positions) and
     `streak_um_per_deg` the TCAV calibration at x's pixel size.
@@ -411,6 +420,8 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
               f"|spacing| > {1e6 * SPACING_FLOOR:.0f} um":
                   result is not None and abs(result["spacing"]) > SPACING_FLOOR,
               f"edge fraction < {EDGE_MAX}": result is not None and result["edge_frac"] < EDGE_MAX,
+              f"+ and - offsets agree within {POLARITY_AGREE}":
+                  result is not None and result["polarity_disagreement"] <= POLARITY_AGREE,
               f"beam: median intensity >= {MIN_INTENSITY:.0e}":
                   all(kept[sign] and np.median([intensity[i] for i in kept[sign]]) >= MIN_INTENSITY
                       for sign in ("+", "-"))}

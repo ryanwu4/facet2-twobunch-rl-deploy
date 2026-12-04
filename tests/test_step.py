@@ -79,19 +79,23 @@ def test_reading():
     assert r["spacing"] == pytest.approx(10 * 30.5e-6 / (2 * streak))
     assert r["drive_sigma_z"] == pytest.approx(plus[0]["var_d"] ** 0.5 / streak)
     assert r["drive_charge_fraction"] == pytest.approx(3200 / 3600) and r["edge_frac"] == 0 and r["cut_sens"] == 0
+    assert r["polarity_disagreement"] == pytest.approx(10 / 115)    # drive-witness offsets of 120 and 110 columns
     edge = two_bands(0)
     edge[100:105, 0:5] = 2.0                        # some of the -V drive within EDGE_BAND of the crop's edge
     r = screen.reading(plus, [screen.band_stats(edge, X, cut)] * 3, 1100.0)
     assert r["edge_frac"] == pytest.approx(50 / 3650)               # the larger of the two polarities'
 
 
+PLUS, MINUS = -70, -150     # two_bands offsets: the drive 40 columns right of the witness at +V, 40 left at -V
+
+
 def frames_for(read_tags, drop=None):
-    """Hand crops for read_step: each + frame is two_bands(80) (a spacing of 81 um at 1100 um/deg), each -
-    two_bands(0), each off frame the beam of tilted() without tilt, all with a dark level of 31 counts in the pixel
+    """Hand crops for read_step: each + frame is two_bands(PLUS) and each - two_bands(MINUS) (a spacing of 81 um at
+    1100 um/deg), each off frame the beam of tilted() without tilt, all with a dark level of 31 counts in the pixel
     rows; and the matching background."""
     background = np.zeros((300, 450))
     background[:screen.PIXEL_ROWS] = 31
-    image = {"+": 50 * two_bands(80), "-": 50 * two_bands(0), "off": tilted(0)}
+    image = {"+": 50 * two_bands(PLUS), "-": 50 * two_bands(MINUS), "off": tilted(0)}
     crops = np.stack([np.rint(background + image.get(t, 0)).astype("int16") for t in read_tags])
     return crops, np.array(read_tags, dtype=object), np.zeros(len(read_tags), bool) if drop is None else drop, \
         background
@@ -114,7 +118,7 @@ def test_read_step():
     # frame corrected, none for neither
     off = screen.process(crops[0], background)
     assert r.x_rms[0] == screen.x_rms(off, X) < 0.15e-3 and r.intensity[0] == off.sum()
-    assert r.x_rms[22] == screen.x_rms(kept, X) > 1e-3 and r.x_rms[38] is r.intensity[38] is None
+    assert r.x_rms[22] == screen.x_rms(kept, X) > 3 * r.x_rms[0] and r.x_rms[38] is r.intensity[38] is None
     assert screen.x_rms(np.zeros((300, 450)), X) is None
 
     # 15 kept per polarity is enough, 14 not
@@ -130,7 +134,7 @@ def test_read_step():
     # faint - frames, 48,000 counts each: every check passes but the beam check
     faint = np.zeros((300, 450))
     faint[40:60, 100:120] = 40
-    faint[100:110, 200:240] = 80
+    faint[100:110, 50:90] = 80                      # the drive 40 columns left of the witness, as at -V
     faint_crops = np.stack([crops[0]] * 2 + [crops[22]] * 16 + [np.rint(background + faint).astype("int16")] * 16)
     faint_tags = np.array(["off"] * 2 + ["+"] * 16 + ["-"] * 16, dtype=object)
     r = screen.read_step(faint_crops, faint_tags, np.zeros(34, bool), background, X, 1100.0)
@@ -143,12 +147,27 @@ def test_read_step():
     assert [k for k, ok in r.checks.items() if not ok] == [k for k in r.checks if not k.startswith("row-correction")]
 
 
+def test_read_step_polarities_must_agree():
+    """The - frames' drive nearly on top of the witness (12-04 05:39: + 2.27 mm, - 0.06 mm): the offsets' sizes differ
+    by more than POLARITY_AGREE of their mean, and only that check fails. Offsets of 60 and 40 columns pass."""
+    tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
+    crops, tags, drop, background = frames_for(tags)
+    crops[2:18] = np.rint(background + 50 * two_bands(-50)).astype("int16")      # x_d - x_w: +60 columns
+    crops[18:] = np.rint(background + 50 * two_bands(-116)).astype("int16")      # -6 columns
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert r.reading["polarity_disagreement"] == pytest.approx(54 / 33)
+    assert [k for k, ok in r.checks.items() if not ok] == ["+ and - offsets agree within 0.5"]
+    crops[18:] = np.rint(background + 50 * two_bands(-150)).astype("int16")      # -40 columns
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert r.reading["polarity_disagreement"] == pytest.approx(20 / 50) and all(r.checks.values())
+
+
 def test_read_step_cut_polarity():
     """The energy cut from the - frames: with the + frames' bands 10 rows lower, the default cut follows the +
     frames and cut_polarity="-" the - frames; both polarities' statistics use the cut taken."""
     tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
     crops, tags, drop, background = frames_for(tags)
-    crops[2:18] = np.rint(background + 50 * np.roll(two_bands(80), 10, axis=0)).astype("int16")
+    crops[2:18] = np.rint(background + 50 * np.roll(two_bands(PLUS), 10, axis=0)).astype("int16")
     plus = screen.read_step(crops, tags, drop, background, X, 1100.0)
     minus = screen.read_step(crops, tags, drop, background, X, 1100.0, cut_polarity="-")
     corrected = [screen.shift_rows(screen.process(crop, background), minus.reference.shifts) for crop in crops]
