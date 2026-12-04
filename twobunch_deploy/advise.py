@@ -51,8 +51,8 @@ MIN_L2_MOVE = 0.02      # deg: a smaller L2 change isn't written (under the mult
 KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
 ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
-                        # unreadable; the others (frames, row-correction reference, intensity, the drive fraction's
-                        # drop) are acquisition faults.
+                        # unreadable; the others (frames, row-correction reference, intensity, the polarities'
+                        # agreement, the drive fraction's drop) are acquisition faults.
                         # A hold is a beam-state hold only if the step had its beam: MIN_FRAMES tagged frames of each
                         # polarity, a reference and the intensity. With no beam or no frames of a polarity the cut and
                         # spacing fail too, and a beam trip isn't our moves (12-02). (The frames checks count frames

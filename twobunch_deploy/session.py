@@ -556,7 +556,7 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "reading": None if r is None else {
             "spacing_um": 1e6 * r["spacing"], "drive_sigma_z_um": 1e6 * r["drive_sigma_z"],
             "drive_charge_fraction": r["drive_charge_fraction"], "edge_frac": r["edge_frac"],
-            "cut_sens_um": 1e6 * r["cut_sens"]},
+            "cut_sens_um": 1e6 * r["cut_sens"], "polarity_disagreement": r["polarity_disagreement"]},
         "checks": read.checks, "valid": all(read.checks.values()),
         "phases": {name: acquire.summarise(capture.updates, name) for name in [*pvs.L1, *pvs.L2]},
         "drift": {name: acquire.summarise(capture.updates, name) for name in [*pvs.BLEN, *pvs.DRIFT]},
