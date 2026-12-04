@@ -47,8 +47,10 @@ def frames(seconds: float) -> list[Frame]:
     # A frame is larger than pyepics monitors by default, so the monitor is requested explicitly. DBE_VALUE
     # only: alarm-state changes would resend the current frame.
     pv = epics.PV(pvs.CAMERA, auto_monitor=epics.dbr.DBE_VALUE, callback=keep)
-    time.sleep(seconds)
-    pv.disconnect()
+    try:
+        time.sleep(seconds)
+    finally:    # also on an interrupt: on 12-03 a capture stopped by Ctrl-C kept its subscription, and every frame
+        pv.disconnect()     # after it (~25 MB/s) piled up in its list until the kernel died at ~40 GB, twice
     return got
 
 
