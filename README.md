@@ -52,6 +52,7 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | `commissioning.ipynb` | One section per stage |
 | `tests/` | Offline tests; never imported by the package |
 | `tools/session_table.py` | One table per shift from the copied-back records (run here, not on the host) |
+| `tools/check_pull.py` | After a pull, lists any file a shift's records name that isn't here (standard library only; `from_srv01.sh` runs it) |
 | `docs/next_controller_handshake.md` | What the next controller assumes, its handshake with this runner, and the runner's work list |
 | `docs/shift_crew.md` | How a shift crew runs the trials without Ryan |
 
