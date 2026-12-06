@@ -7,7 +7,7 @@ strings advise's and actuate's calls together: the same steps, goals, episodes, 
   watch(...)   the same, disarmed, for the stretches with ops' bunch-length feedbacks on (shadow proposals, nothing
                written)
 
-Each trial is a line in the day's plan log (data/<date>_V2/plan_<HHMMSS>.jsonl, one per kernel): what was run, its
+Each trial is a line in the shift's plan log (logs/plan_<time>.jsonl, one per kernel; session.py): what was run, its
 episode log, why it stopped. Holds (no reading, or an unreadable one) are retried: RETRIES in a row in a block, and in a
 hold or a watch until its time limit (12-02: beam trips outlast a few steps). A trial that ends with the budget used up
 on both controls is a result, not a stop. Any other stop (the beam alert, too many holds, an error) stops the plan:
@@ -23,7 +23,7 @@ import time
 
 import numpy as np
 
-from . import actuate, advise, es
+from . import actuate, advise, es, session
 
 CONTROLLERS = ("mbrl", "es", "none")                # a block's controllers; simplex is the backup to ES, run by
                                                     # controllers=("mbrl", "simplex", "none") if ES misbehaves (Ryan
@@ -183,9 +183,9 @@ def _step(background, streak_um_per_deg, seconds, cut_polarity) -> bool:
 def _trial(kind: str, goal: str, controller: str, log: str, stop: str, **extra) -> dict:
     """Append a trial's line to this kernel's plan log; returns it."""
     global _log_path
-    if _log_path is None:
-        _log_path = advise._day() / f"plan_{datetime.datetime.now():%H%M%S}.jsonl"
-    line = {"trial": kind, "goal": goal, "controller": controller, "episode_log": log, "stop": stop,
+    if _log_path is None or _log_path.parent != session.folder("logs"):        # first trial, or after set_shift()
+        _log_path = session.new_path("logs", "plan", ".jsonl")
+    line = {"trial": kind, "goal": goal, "controller": controller, "episode_log": session.relative(log), "stop": stop,
             "time": datetime.datetime.now().isoformat(timespec="seconds"), **extra}
     with open(_log_path, "a") as f:
         print(json.dumps(line), file=f)

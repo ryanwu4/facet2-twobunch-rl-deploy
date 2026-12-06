@@ -7,7 +7,6 @@ files are (conftest.py).
 import importlib.util
 import json
 import sys
-from pathlib import Path
 
 import h5py
 import numpy as np
@@ -205,9 +204,10 @@ def test_backgrounds(replay, tmp_path, monkeypatch):
     assert np.array_equal(taken.image, crops.mean(axis=0))
     assert taken.record["camera"] == MODES["srv01"] and taken.record["frames"] == 30
     assert taken.record["frame_max"] == [int(c.max()) for c in crops]
-    saved = np.load(taken.path)
+    assert taken.path.startswith(f"{session.SHIFT}/backgrounds/background_")   # relative to DATA
+    saved = np.load(session.local(taken.path))
     assert np.array_equal(saved["crops"], crops) and saved["pulse_id"].tolist() == frame_ids
-    assert Path(taken.path).with_suffix(".png").stat().st_size > 0
+    assert session.local(taken.path).with_suffix(".png").stat().st_size > 0
     loaded = session.load_background(taken.path)
     assert np.array_equal(loaded.image, taken.image) and loaded.record == taken.record and loaded.path == taken.path
 
@@ -236,7 +236,7 @@ def test_peek(replay, tmp_path, monkeypatch):
     processed = screen.process(pil_crop(data[frame_ids.index(summary["pulse_id"])]), background.image)
     cut = screen.regions(processed).cut
     assert summary["band_stats"] == (None if cut is None else screen.band_stats(processed, screen.x_positions(30.5), cut))
-    [record] = tmp_path.glob("*_S3/peek_*.json")
+    [record] = tmp_path.glob("*/tests/peek_*.json")
     assert json.loads(record.read_text()) == summary
     assert record.with_suffix(".png").stat().st_size > 0
 
@@ -266,7 +266,7 @@ def test_processing_test(replay, tmp_path, monkeypatch):
             assert got["median"] == {}
         assert 0 < got["processing_s"]["median"] <= got["processing_s"]["max"]
     assert [got["cut_found"] > 0 for got in summary["backgrounds"]] == [True, True, False]
-    [record] = tmp_path.glob("*_S3/processing_test_*.json")
+    [record] = tmp_path.glob("*/tests/processing_test_*.json")
     assert json.loads(record.read_text()) == summary
     saved = np.load(record.with_suffix(".npz"))
     assert np.array_equal(saved["crops"], crops) and saved["pulse_id"].tolist() == frame_ids

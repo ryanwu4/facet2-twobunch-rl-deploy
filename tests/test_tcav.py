@@ -101,7 +101,7 @@ def test_tcav_test(replay, tmp_path, monkeypatch):
     for t, ranges in summary["range"].items():
         assert ranges["amplitude"] == [amplitude[tags == t].min(), np.median(amplitude[tags == t]),
                                        amplitude[tags == t].max()]
-    [record] = tmp_path.glob("*_S4/tcav_test_*.json")
+    [record] = tmp_path.glob("*/tests/tcav_test_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))     # JSON keys are strings
     saved = np.load(record.with_suffix(".npz"))
     assert saved["pulse_id"].tolist() == frame_ids and saved["tag"].tolist() == tags.tolist()

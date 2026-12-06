@@ -59,7 +59,7 @@ def test_drift_test(replay, tmp_path, monkeypatch):
     for name, value in DRIFT_STAND_IN.items():               # one update, on subscribing
         s = summary["pvs"][name]
         assert s["updates"] == 1 and s["median"] == s["min"] == s["max"] == value and s["std"] == 0
-    [record] = tmp_path.glob("*_S8/drift_test_*.json")
+    [record] = tmp_path.glob("*/tests/drift_test_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
     assert np.load(record.with_suffix(".npz"))["value"].size == 30 * len(pvs.BLEN) + len(DRIFT_STAND_IN)
     assert record.with_suffix(".png").stat().st_size > 0
@@ -79,7 +79,7 @@ def test_optics_test(replay, tmp_path, monkeypatch):
         assert s["difference"] == served[name] - s["daq"]
         assert s["difference_pct"] == 100 * s["difference"] / abs(s["daq"])
         assert abs(s["difference"]) <= 5e-5                       # MAGNETS_IN_DAQ's rounding
-    [record] = tmp_path.glob("*_S8/optics_test_*.json")
+    [record] = tmp_path.glob("*/tests/optics_test_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
 
 
@@ -94,7 +94,7 @@ def test_pv_log_beside_a_monitor(replay, tmp_path, monkeypatch):
     with machine.updates([name]) as during:
         time.sleep(6)
     session.stop_pv_log()
-    files = sorted(tmp_path.glob("*_V2/pvlog_*.npz"))
+    files = sorted(tmp_path.glob("*/logs/pvlog_*.npz"))
     logged = set()
     for f in files:
         z = np.load(f)
@@ -111,7 +111,7 @@ def test_pv_log_default_names(replay, tmp_path, monkeypatch):
     session.start_pv_log()
     time.sleep(3)
     session.stop_pv_log()
-    logged = {str(n) for f in tmp_path.glob("*_V2/pvlog_*.npz") for n in np.load(f)["name"]}
+    logged = {str(n) for f in tmp_path.glob("*/logs/pvlog_*.npz") for n in np.load(f)["name"]}
     assert logged == {*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.BEAM, pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE}
 
 

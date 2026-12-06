@@ -51,7 +51,7 @@ Built one stage per PR. Each PR is tested offline, run on the machine from its b
 | `console.ipynb` | The calls for a session at the machine, with its checklists |
 | `commissioning.ipynb` | One section per stage |
 | `tests/` | Offline tests; never imported by the package |
-| `tools/session_table.py` | One table per session day from the copied-back records (run here, not on the host) |
+| `tools/session_table.py` | One table per shift from the copied-back records (run here, not on the host) |
 | `docs/next_controller_handshake.md` | What the next controller assumes, its handshake with this runner, and the runner's work list |
 | `docs/shift_crew.md` | How a shift crew runs the trials without Ryan |
 
@@ -74,11 +74,12 @@ Uses the ACR production Python environment as it is; nothing is installed. Get t
 tmux new -s twobunch
 # activate the ACR production Python environment
 export TWOBUNCH_DATA=/u1/facet/physics/data/twobunch_rl
+export TWOBUNCH_SHIFT=2027-01-10_mbrl   # this shift's folder in it: the date it starts and a word
 PORT=8890                     # a fixed port: the one the SSH tunnel forwards
 jupyter notebook --no-browser --port=$PORT
 ```
 
-Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records, the armed-session lock, the ledgers and the goals go to `$TWOBUNCH_DATA` (`check_env()` shows it), or to the repo's `data/` (git-ignored) when it is unset. On srv01 it is the shared area: the host's own disk has 4–8 GB free, and two days of steps take 15–40 GB. Set it before Jupyter starts, so every kernel uses the same lock.
+Open `commissioning.ipynb` through the tunnel and run the stage's section; once v1 is assembled, `console.ipynb` for a session. Records, the armed-session lock, the ledgers and the goals go to `$TWOBUNCH_DATA` (`check_env()` shows it), or to the repo's `data/` (git-ignored) when it is unset. On srv01 it is the shared area: the host's own disk has 4–8 GB free, and two days of steps take 15–40 GB. Set it before Jupyter starts, so every kernel uses the same lock. Within it, each shift's records go in one folder, `TWOBUNCH_SHIFT` (or `session.set_shift()` in the console's settings cell, for that kernel only; unset, the date the kernel started), with subfolders `steps/`, `backgrounds/`, `logs/`, `tests/`, `notebooks/` and `plots/`; records name each other by paths relative to `$TWOBUNCH_DATA`, so a copy keeps them valid (12-06). Records from before 12-06 are in day folders, `<date>_S1` to `_S9` and `_V2`, which the monitor and `tools/session_table.py` still read.
 
 ## License
 

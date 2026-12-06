@@ -63,7 +63,7 @@ def test_capture_test(replay, tmp_path, monkeypatch):
     assert summary["lengths"] == [894 * 184] and summary["dtype"] == "int16"
     assert (summary["min"], summary["max"]) == (data.min(), data.max())
 
-    [record] = tmp_path.glob("*_S1/capture_test_*.json")
+    [record] = tmp_path.glob("*/tests/capture_test_*.json")
     assert json.loads(record.read_text())["frames"] == 30
     saved = np.load(record.with_suffix(".npz"))
     assert saved["pulse_id"].tolist() == frame_ids
