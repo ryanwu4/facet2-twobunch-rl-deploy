@@ -1,7 +1,6 @@
 """The console's calls. check_pvs(), watch() and peek_strip() on the soft IOC run only where its DAQ data are
 (conftest.py); status() runs everywhere on records written here.
 """
-import datetime
 import json
 
 import numpy as np
@@ -22,31 +21,32 @@ def test_check_pvs(replay, tmp_path, monkeypatch):
     assert {name: read[name]["value"] for name in pvs.MAGNETS} == magnet_values()
     assert {name: read[name]["value"] for name in pvs.DRIFT} == DRIFT_STAND_IN
     assert all(r["age_s"] >= 0 for r in read.values())
-    [record] = tmp_path.glob("*_S9/check_pvs_*.json")
+    [record] = tmp_path.glob("*/tests/check_pvs_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
 
 
 def test_status(tmp_path, monkeypatch):
-    """status() from today's records: two steps, the second valid, and a record of another call; yesterday's step
-    doesn't count."""
+    """status() from the shift's records: two steps, the second (past midnight) valid, and a record of another call;
+    another shift's step doesn't count."""
     monkeypatch.setattr(session, "DATA", tmp_path)
-    today = f"{datetime.date.today():%Y-%m-%d}"
-    yesterday = f"{datetime.date.today() - datetime.timedelta(days=1):%Y-%m-%d}"
+    monkeypatch.setattr(session, "SHIFT", "2027-01-10_mbrl")
     step = {"valid": False, "reading": None, "streak_um_per_deg": 1100.0, "background": "b.npz"}
-    for date, name, record in [(yesterday, "step_090000", {**step, "valid": True}), (today, "step_100000", step),
-                               (today, "step_100030", {**step, "valid": True, "reading": {"spacing_um": 150.0}})]:
-        (tmp_path / f"{date}_S5").mkdir(exist_ok=True)
-        (tmp_path / f"{date}_S5" / f"{name}.json").write_text(json.dumps(record))
-    (tmp_path / f"{today}_S9").mkdir()
-    (tmp_path / f"{today}_S9" / "check_pvs_095900.json").write_text("{}")
+    for shift, name, record in [("2027-01-09_mbrl", "step_20270109_090000", {**step, "valid": True}),
+                                ("2027-01-10_mbrl", "step_20270110_235950", step),
+                                ("2027-01-10_mbrl", "step_20270111_000010",
+                                 {**step, "valid": True, "reading": {"spacing_um": 150.0}})]:
+        (tmp_path / shift / "steps").mkdir(parents=True, exist_ok=True)
+        (tmp_path / shift / "steps" / f"{name}.json").write_text(json.dumps(record))
+    (tmp_path / "2027-01-10_mbrl" / "tests").mkdir()
+    (tmp_path / "2027-01-10_mbrl" / "tests" / "check_pvs_20270110_235900.json").write_text("{}")
     summary = session.status()
-    assert {k: summary[k] for k in ("date", "records", "steps", "valid_steps")} == {
-        "date": today, "records": 3, "steps": 2, "valid_steps": 1}
-    assert summary["last_step"] == {"path": str(tmp_path / f"{today}_S5" / "step_100030.json"), "valid": True,
+    assert {k: summary[k] for k in ("shift", "records", "steps", "valid_steps")} == {
+        "shift": "2027-01-10_mbrl", "records": 3, "steps": 2, "valid_steps": 1}
+    assert summary["last_step"] == {"path": "2027-01-10_mbrl/steps/step_20270111_000010.json", "valid": True,
                                     "reading": {"spacing_um": 150.0}, "streak_um_per_deg": 1100.0,
                                     "background": "b.npz"}
     monkeypatch.setattr(session, "DATA", tmp_path / "none")
-    assert session.status() == {"date": today, "records": 0, "first": None, "latest": None, "steps": 0,
+    assert session.status() == {"shift": "2027-01-10_mbrl", "records": 0, "first": None, "latest": None, "steps": 0,
                                 "valid_steps": 0}
 
 
@@ -67,9 +67,9 @@ def test_watch(replay, tmp_path, monkeypatch):
         cut = screen.regions(processed).cut
         stats = None if cut is None else screen.band_stats(processed, screen.x_positions(30.5), cut)
         assert look["x_d - x_w"] == (None if stats is None else stats["x_d"] - stats["x_w"])
-    [record] = tmp_path.glob("*_S3/watch_*.json")
+    [record] = tmp_path.glob("*/tests/watch_*.json")
     assert json.loads(record.read_text())["looks"] == looks
-    assert not list(tmp_path.glob("*_S3/*.npz"))                  # no frames saved
+    assert not list(tmp_path.glob("*/tests/*.npz"))                  # no frames saved
 
 
 @needs_daq
@@ -81,7 +81,7 @@ def test_peek_strip(replay, tmp_path, monkeypatch):
     background = session.Background(screen.pedestal(np.stack([pil_crop(frame) for frame in data])), "pedestal", {})
     replay("step")
     summary = session.peek_strip(background, seconds=19, streak_um_per_deg=1100.0)    # the IOC takes about 17 s
-    [record] = tmp_path.glob("*_S3/peek_strip_*.json")
+    [record] = tmp_path.glob("*/tests/peek_strip_*.json")
     saved = np.load(record.with_suffix(".npz"))
     frames = summary["per_frame"]
     assert summary["frames"] == len(saved["crops"]) == len(frames["pulse_id"]) > 140

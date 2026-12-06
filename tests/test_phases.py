@@ -58,7 +58,7 @@ def test_phases_test(replay, tmp_path, monkeypatch):
         s = summary["pvs"][name]
         assert s["updates"] == 1 and s["median"] == s["min"] == s["max"] == value and s["std"] == 0
         assert s["pulse_id_steps"] == {} and s["first_age_s"] > 0
-    [record] = tmp_path.glob("*_S6/phases_test_*.json")
+    [record] = tmp_path.glob("*/tests/phases_test_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))     # JSON keys are strings
     saved = np.load(record.with_suffix(".npz"))
     assert saved["value"].size == 30 * len([n for n in pvs.L1 if n in PER_SHOT]) + len(constants)

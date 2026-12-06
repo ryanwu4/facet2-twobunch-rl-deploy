@@ -3,6 +3,7 @@ on a step record copied back beside them."""
 import csv
 import importlib.util
 import json
+import shutil
 
 import numpy as np
 import pytest
@@ -23,6 +24,8 @@ def test_local_paths_and_step_fields(tmp_path):
     assert session_table.local(host, tmp_path) == tmp_path / "2026-12-03_S5" / "step_101500.json"
     shared = "/u1/facet/physics/data/twobunch_rl/2026-12-03_S5/step_101500.json"       # TWOBUNCH_DATA (12-01)
     assert session_table.local(shared, tmp_path) == tmp_path / "2026-12-03_S5" / "step_101500.json"
+    relative = "2027-01-10_mbrl/steps/step_20270110_101500.json"                         # 12-06 on
+    assert session_table.local(relative, tmp_path) == tmp_path / relative
     path = session_table.local(host, tmp_path)
     path.parent.mkdir()
     path.write_text(json.dumps({"valid": True, "cut_polarity": "-", "streak_um_per_deg": -1035.0,
@@ -56,16 +59,18 @@ def test_table_of_a_closed_loop_run(armed, monkeypatch):     # noqa: F811
     start(monkeypatch, *[fake() for _ in range(6)])
     monkeypatch.setattr(advise.policy(), "act", lambda inputs: np.array([1.0, 1.0]))
     advise.run(None, 1100.0)
-    day = advise._day()
-    rows = session_table.table(day)
+    folder = session.DATA / session.SHIFT
+    rows = session_table.table(folder)
     assert [r["event"] for r in rows] == ["goal", "run started"] + ["proposal"] * 6 + ["run stopped"]
     proposals = rows[2:8]
     assert [p["decision"] for p in proposals] == ["applied (unattended)"] * 5 + [None]
     assert [p["writes"].count("done") for p in proposals] == [2, 2, 2, 2, 1, 0]
     assert proposals[4]["applied_L1"] == 0.0 and proposals[4]["change_L2"] == proposals[4]["applied_L2"]
     assert rows[-1]["detail"] == "the budget used up on both controls"
-    monkeypatch.setattr("sys.argv", ["session_table.py", str(day)])          # the command line writes the same rows
+    monkeypatch.setattr("sys.argv", ["session_table.py", str(folder)])       # the command line writes the same rows
     session_table.main()
-    with open(day / "table.csv") as f:
+    with open(folder / "table.csv") as f:
         assert len(list(csv.DictReader(f))) == len(rows)
-    assert session.DATA in day.parents
+    day = session.DATA / "2026-12-03_V2"                                      # the same logs in a day folder (before
+    shutil.copytree(folder / "logs", day)                                     # 12-06) give the same rows
+    assert session_table.table(day) == rows

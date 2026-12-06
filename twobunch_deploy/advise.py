@@ -1,6 +1,7 @@
 """The policy's goals, episodes and proposals, and the approved cycle. Writes only through actuate's moves, so
 arm(), the limits, the budget and the ledger apply as to any write. Each episode's proposals and decisions go in its
-log, data/<date>_V2/episode_<HHMMSS_mmm>.jsonl. Goals are kept in data/goals.json until removed or replaced.
+log, logs/episode_<time>_<ms>.jsonl in the shift's folder (session.py). Goals are kept in data/goals.json until
+removed or replaced.
 
 A session (v2 plan, 11-06):
   pre_shift(entered)            the policy's envelope beside the live values and what the operator enters
@@ -37,7 +38,6 @@ import datetime
 import hashlib
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 
@@ -90,7 +90,7 @@ def policy() -> controller.Policy:
 
 def pre_shift(entered: dict) -> dict:
     """The policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
-    checklist, saved as the session's record (data/<date>_V2/session_<HHMMSS>.json) and printed one line per item.
+    checklist, saved as the session's record (logs/session_<time>.json) and printed one line per item.
     Reads once: the TCAV amplitude, each magnet against TEST_15668's value (the 04-15 state the optics draws are about),
     each sextupole mover's pot readback against the trained offset, 2 s of camera frames for the beam rate, and the free
     disk where the records go (session.DATA). `entered` is what the operator enters, saved
@@ -134,8 +134,7 @@ def pre_shift(entered: dict) -> dict:
         print(f"{row['item']:<52} {str(row['trained']):<26} {row['value']!s:<24} {flag}")
     record = {"policy": POLICY, "envelope": envelope, "entered": entered, "table": table,
               "tcav": tcav, "magnets": magnets, "movers": movers, "pulse_id_steps": steps}
-    now = datetime.datetime.now()
-    (_day() / f"session_{now:%H%M%S}.json").write_text(json.dumps(record, indent=1, default=str) + "\n")
+    session.new_path("logs", "session", ".json").write_text(json.dumps(record, indent=1, default=str) + "\n")
     return record
 
 
@@ -248,7 +247,7 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     chosen, inputs = _proposer(controller, goal, latest["values"], net, budget, scale)
     _episode = {"name": name, "goal": goal, "controller": controller, "policy": chosen, "inputs": inputs,
                 "reading": latest, "proposed": False, "outcome": None, "n": 0, "beam_holds": 0,
-                "log": _day() / f"episode_{now:%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
+                "log": session.folder("logs") / f"episode_{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
     _proposal = None
     actuate.episode = name
     print(f"goal {name}, recorded {goal['time']}: spacing {1e6 * goal['bunch_spacing']:.1f} um, "
@@ -578,12 +577,6 @@ def _goals() -> dict:
 def _save_goals(goals: dict) -> None:
     session.DATA.mkdir(parents=True, exist_ok=True)
     (session.DATA / "goals.json").write_text(json.dumps(goals, indent=1) + "\n")
-
-
-def _day() -> Path:
-    path = session.DATA / f"{datetime.date.today():%Y-%m-%d}_V2"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
 
 
 def _log(entry: dict) -> dict:

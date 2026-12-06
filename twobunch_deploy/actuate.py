@@ -11,8 +11,9 @@ else, and here allows them only in put_preq() and turn_knob().
 What can be written is in pvs: the two L1 phase setpoints (PREQ, absolute) and the L2 phase multiknob (a delta), each
 write at most one policy action, and the net move per armed session within a budget. Nothing is written before arm(),
 which takes a lock (one armed session at a time, across processes) and checks that PREQ's feedback is off. Every write
-goes in the session's ledger (data/<date>_V2/ledger_<HHMMSS>.jsonl), once before it is sent and once after its
-readback check. undo_all() reverses a ledger's writes from any process, so a session that died can be undone.
+goes in the session's ledger (logs/ledger_<time>.jsonl in the shift's folder, session.py), once before it is sent and
+once after its readback check. undo_all() reverses a ledger's writes from any process, so a session that died can be
+undone.
 """
 from __future__ import annotations
 
@@ -90,8 +91,7 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
         if moved:
             raise RuntimeError(f"PREQ updated {moved} times in {QUIET_S:.0f} s: its feedback is on")
     now = datetime.datetime.now()
-    ledger = (session.DATA / f"{now:%Y-%m-%d}_V2" / f"ledger_{now:%H%M%S}.jsonl").resolve()
-    ledger.parent.mkdir(parents=True, exist_ok=True)
+    ledger = session.new_path("logs", "ledger", ".jsonl").resolve()
     first = {"armed": name, "time": now.isoformat(timespec="seconds"), "pid": os.getpid(),
              "host": socket.gethostname(), "write": write, "step_scale": scale, "external": external,
              "multiknob": pvs.MULTIKNOB,
@@ -100,7 +100,7 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     with open(ledger, "x") as f:                            # never over an existing ledger
         print(json.dumps(first), file=f)
     lock_path().write_text(json.dumps({"name": name, "pid": os.getpid(), "host": socket.gethostname(),
-                                       "time": first["time"], "ledger": str(ledger)}))
+                                       "time": first["time"], "ledger": session.relative(ledger)}))
     _session = {"name": name, "ledger": ledger, "knob": None, "write": write, "step_scale": scale,
                 "external": external}
     return first
@@ -142,7 +142,8 @@ def move_l2(delta: float, proposal: int | None = None) -> dict:
 
 
 def undo_all(ledger: str | Path | None = None) -> list[dict]:
-    """Reverse the writes in `ledger` (this session's if None), newest first, through the same checks as a move; the
+    """Reverse the writes in `ledger` (this session's if None; a path as a lock or a record names it, relative to the
+    records directory, or absolute), newest first, through the same checks as a move; the
     reversals go in this session's ledger, each naming the write it reverses. Each L1 write is undone only if both
     PREQs still read its after values (they are set back to its before values), each L2 write only if the subbooster
     setpoints still read its after values (the knob turns by minus its delta). For a kind this session was armed with
@@ -158,7 +159,7 @@ def undo_all(ledger: str | Path | None = None) -> list[dict]:
     if episode is not None:
         print(f"undo_all() ends the episode on goal {episode}")
         episode = None
-    path = (Path(ledger) if ledger is not None else _session["ledger"]).resolve()
+    path = (session.local(ledger) if ledger is not None else _session["ledger"]).resolve()
     reversed_already = _reversed(path)
     done = [e for e in _entries(path) if e["state"] == "done" and e["undo"] is None]
     undone = []
@@ -182,7 +183,7 @@ def undo_all(ledger: str | Path | None = None) -> list[dict]:
             raise ValueError(f"{err}. To undo {path.name}, arm with at least its limits: {limits}") from None
         if undone:
             time.sleep(UNDO_PAUSE_S)
-        undo = {"ledger": str(path), "write": e["write"]}
+        undo = {"ledger": session.relative(path), "write": e["write"]}
         if e["kind"] == "L1":
             target = {n: now[n] - e["delta"] for n in names} if relative else e["before"]
             undone.append(_write_l1(-e["delta"], now, target, undo))
@@ -198,8 +199,8 @@ def state() -> dict:
         return {"armed": False, "lock": json.loads(lock_path().read_text()) if lock_path().exists() else None}
     entries = _entries(_session["ledger"])
     ended = {e["write"] for e in entries if e["state"] != "pending"}
-    return {"armed": True, "name": _session["name"], "ledger": str(_session["ledger"]), "write": _session["write"],
-            "step_scale": _session["step_scale"], "external": _session["external"],
+    return {"armed": True, "name": _session["name"], "ledger": session.relative(_session["ledger"]),
+            "write": _session["write"], "step_scale": _session["step_scale"], "external": _session["external"],
             "net": {kind: _net(kind) for kind in pvs.WRITE},
             "pending": [e for e in entries if e["state"] == "pending" and e["write"] not in ended]}
 
@@ -381,9 +382,11 @@ def _log(entry: dict) -> dict:
 
 
 def _reversed(path: Path) -> set[int]:
-    """The writes of the ledger at `path` that a ledger under data/ records as reversed (undo_all)."""
-    return {e["undo"]["write"] for other in session.DATA.glob("*_V2/ledger_*.jsonl") for e in _entries(other)
-            if e["state"] == "done" and e["undo"] is not None and e["undo"]["ledger"] == str(path)}
+    """The writes of the ledger at `path` that a ledger under data/ records as reversed (undo_all): the shifts' ledgers
+    and those of the day folders before 12-06, whose undo lines name the ledger by its absolute path."""
+    ledgers = [*session.DATA.glob("*/logs/ledger_*.jsonl"), *session.DATA.glob("*_V2/ledger_*.jsonl")]
+    return {e["undo"]["write"] for other in ledgers for e in _entries(other) if e["state"] == "done"
+            and e["undo"] is not None and session.local(e["undo"]["ledger"]).resolve() == path}
 
 
 def _entries(path: Path) -> list[dict]:
