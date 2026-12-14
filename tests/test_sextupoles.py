@@ -1,0 +1,123 @@
+"""sextupoles.py, calibration and correction, with the writes on the soft IOC (pots follow setpoints) and a simulated
+beam: the features are linear in the mover setpoints (a response near the 12-04 measured columns' size), plus noise
+and drift. They run only where the soft IOC's DAQ data are (conftest.py)."""
+import numpy as np
+import pytest
+
+from conftest import needs_daq
+from test_actuate_sextupoles import sext  # noqa: F401 (fixture)
+from twobunch_deploy import actuate, machine, pvs, sextupoles
+
+RNG = np.random.default_rng(12)
+# The true response, features x movers per mm: slopes ~5-40 mm or mrad and offsets ~50-400 um or urad per mm, as
+# measured on 12-04; the S2 x movers' common direction is left out of what the axes can reach.
+TRUE = RNG.normal(0, 1, (len(sextupoles.FEATURES), len(pvs.MOVER_AXES))) * \
+    np.array([20.0] * 8 + [200.0] * 4)[:, None]
+NOISE = np.array([1.0] * 8 + [8.0] * 4)        # per scan: ~1 mm of slope, ~8 um / urad of offset
+
+
+class Beam:
+    """Features = f0 + TRUE (setpoints - start) + drift t + noise, with even / odd halves of half the noise each."""
+
+    def __init__(self, f0, start, drift=0.0):
+        self.f0, self.start, self.drift, self.t = np.asarray(f0, float), start, drift, 0
+
+    def __call__(self):
+        self.t += 1
+        now = actuate.mover_setpoints()
+        x = np.array([now[a] - self.start[a] for a in pvs.MOVER_AXES])
+        f = self.f0 + TRUE @ x + self.drift * self.t + RNG.normal(0, NOISE)
+        half = NOISE / sextupoles.NOISE_FACTOR      # the split-half estimate underestimates the scatter
+        features = {}
+        for name, v, h in zip(sextupoles.FEATURES, f, half):
+            features[name] = v
+            features[name + "_A"], features[name + "_B"] = v + RNG.normal(0, h), v + RNG.normal(0, h)
+        return {"features": features, "sdelta": {"wit": 0.002, "dri": 0.004}, "J": float(np.sum(f ** 2)),
+                "path": None}
+
+
+def true_axes():
+    """TRUE in the seven axes (per mm of each axis)."""
+    cols = list(pvs.MOVER_AXES)
+    return np.column_stack([sum(k * TRUE[:, cols.index(m)] for m, k in sextupoles.AXES[a].items())
+                            for a in sextupoles.AXES])
+
+
+def test_design_is_balanced_and_orthogonal():
+    for runs in (8, 12, 16):
+        D = sextupoles.design(runs)
+        assert D.shape == (runs, 7) and np.all(D.sum(0) == 0) and np.all(D.T @ D == runs * np.eye(7))
+    D = sextupoles.design(16)
+    inter = np.array([D[:, i] * D[:, j] for i in range(7) for j in range(i + 1, 7)]).T
+    assert np.all(np.abs(D.T @ inter) == 0)       # folded over: no two-axis interaction aliases onto an axis
+
+
+@needs_daq
+def test_calibrate_recovers_the_response(sext):
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    beam = Beam(RNG.normal(0, 50, len(sextupoles.FEATURES)), start, drift=0.5)
+    cal = sextupoles.calibrate(beam, steps={a: 0.2 for a in sextupoles.AXES}, runs=16)
+    R = np.array(cal["R"])
+    assert np.abs(R - true_axes()).max() < 4 * np.array(cal["se"]).max()
+    assert len(cal["scans"]) == 2 + 16 + 3 + 2
+    for name in [s for s, _ in pvs.MOVER_AXES.values()]:       # back where it started
+        assert machine.get(name) == pytest.approx(start[next(a for a, (s, _) in pvs.MOVER_AXES.items() if s == name)],
+                                                  abs=1e-6)
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
+    s2 = actuate.state()["net"]["mover"]
+    assert abs(s2.get("S2EL_x", 0) + s2.get("S2ER_x", 0)) < 1e-9
+
+
+@needs_daq
+def test_calibration_shifts_a_centre_near_the_limit(sext, capsys):
+    actuate.arm("test", movers={"absolute": 1.6}, lps=False)      # S1ER_y's setpoint is 1.4 on the soft IOC
+    beam = Beam(np.zeros(len(sextupoles.FEATURES)), actuate.mover_setpoints())
+    cal = sextupoles.calibrate(beam, steps={"S1ER_y": 0.5}, runs=8)
+    assert cal["centre"]["S1ER_y"] == pytest.approx(cal["start"]["S1ER_y"] - 0.32, abs=1e-6)
+    assert "centre shifted" in capsys.readouterr().out
+
+
+@needs_daq
+def test_correct_reaches_the_target(sext, monkeypatch):
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    R = true_axes()
+    x_off = {"S1EL_y": 0.3, "S2_opp_x": -0.15, "S2ER_y": 0.2}      # the beam's features as if detuned by these
+    f0 = -R @ np.array([x_off.get(a, 0.0) for a in sextupoles.AXES])
+    beam = Beam(f0, start)
+    model = R * (1 + RNG.normal(0, 0.25, R.shape))                  # a +-25 % model of the response
+    answers = iter(["y"] * 20)
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    out = sextupoles.correct(beam, model, NOISE)
+    assert out["within"] or out["stop"].startswith("the noise floor"), out["stop"]
+    assert len(out["history"]) <= 7
+    x = sextupoles.where()
+    for a, v in x_off.items():
+        assert x[a] == pytest.approx(v, abs=0.08)
+
+
+@needs_daq
+def test_correct_reverts_a_wrong_sign_column(sext, monkeypatch):
+    """With one column's sign wrong the first move makes things worse: back to the best point, Broyden learns the
+    sign, and the correction still finishes."""
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+    f0 = -R[:, 4] * 0.3                                             # S2EL_y detuned by 0.3
+    beam = Beam(f0, actuate.mover_setpoints())
+    model = R.copy()
+    model[:, 4] *= -1
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    out = sextupoles.correct(beam, model, NOISE, max_scans=10)
+    notes = [h["note"] for h in out["history"]]
+    assert (out["within"] or out["stop"].startswith("the noise floor")) and len(notes) <= 10
+
+
+@needs_daq
+def test_declined_move_stops_without_writing(sext, monkeypatch):
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+    beam = Beam(-R[:, 0] * 0.3, actuate.mover_setpoints())
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    out = sextupoles.correct(beam, R, NOISE)
+    assert out["stop"] == "declined" and actuate.state()["net"].get("mover", {}) == {}
