@@ -25,7 +25,7 @@ from . import actuate, machine, pvs, session, slicebpm
 
 # The 12-04 evening's scan (Ryan 12-14): the left jaw from start to end at speed, the right jaw gap above it; the
 # analysis at z_target
-SETTINGS = {"start_mm": -2.0, "end_mm": 0.7, "speed_mm_s": 0.1, "gap_mm": 0.3, "z_target": "IPWS1"}
+SETTINGS = {"start_mm": -2.0, "end_mm": 0.7, "speed_mm_s": 0.1, "gap_mm": 0.35, "z_target": "IPWS1"}
 RATE_HZ = 5.0               # the beam rate the scans are taken at: the shots per sweep and the buffer size assume it
 TCAV_OFF_MV = 1.0           # the XTCAV is off if its amplitude stays below this for TCAV_LOOK_S: streaked, the slices
 TCAV_LOOK_S = 1.0           # would move at the IP BPMs. 12-04 PV log: 0.00-0.03 MV through the slice block, about 20 MV

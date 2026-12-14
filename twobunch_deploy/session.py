@@ -709,7 +709,8 @@ def optics_test() -> dict:
 
 
 def check_pvs() -> dict:
-    """One read of every PV in pvs.READ (machine.describe), for the start of a session: how many answer, which
+    """One read of every PV in pvs.READ but the slice scans' (pvs.SLICE_READ: their precheck reads what a scan needs,
+    and sextupole_pv_check.py the rest; Ryan 12-14) (machine.describe), for the start of a session: how many answer, which
     don't, and each one's value (an array's first element), element count, units, host, alarm severity and age (seconds
     since its timestamp: for a setpoint, since it was last written; for the gateway's PVs, since the gateway's update).
 
@@ -717,7 +718,7 @@ def check_pvs() -> dict:
     """
     from . import machine, pvs
 
-    got = machine.describe(list(pvs.READ))
+    got = machine.describe([name for name in pvs.READ if name not in pvs.SLICE_READ])
     now = time.time()
     summary = {"answered": sum(m is not None for m in got.values()), "pvs": len(got),
                "missing": [name for name, m in got.items() if m is None],
