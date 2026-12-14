@@ -7,23 +7,25 @@ import pytest
 
 from twobunch_deploy import sextupoles, sx_rl
 
-POLICY = "sx_movers_kalman_v2"
+POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7"]     # the Kalman step alone; with the trained network m7
 
 
-def episodes():
-    return json.loads((sx_rl.POLICIES / POLICY / "reference.json").read_text())["episodes"]
+def episodes(policy):
+    return json.loads((sx_rl.POLICIES / policy / "reference.json").read_text())["episodes"]
 
 
-def test_manifest_matches_the_deploy_module():
-    m = json.loads((sx_rl.POLICIES / POLICY / "policy.json").read_text())
+@pytest.mark.parametrize("policy", POLICIES)
+def test_manifest_matches_the_deploy_module(policy):
+    m = json.loads((sx_rl.POLICIES / policy / "policy.json").read_text())
     assert m["axes"] == list(sextupoles.AXES) and m["features"] == sextupoles.FEATURES
     assert np.allclose(m["weights"], sextupoles.scale({"wit": 0.0033, "dri": 0.0072}))
 
 
+@pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("k", range(6))
-def test_replays_the_reference(k):
-    ep = episodes()[k]
-    p = sx_rl.Proposer(POLICY, ep["R_model"], ep["noise"])
+def test_replays_the_reference(policy, k):
+    ep = episodes(policy)[k]
+    p = sx_rl.Proposer(policy, ep["R_model"], ep["noise"])
     steps, proposals = [], 0
     for c in ep["calls"]:
         a = {key: np.array(v) for key, v in c["args"].items()}
@@ -37,7 +39,7 @@ def test_replays_the_reference(k):
         elif c["call"] == "propose":
             dx = p.propose(a["f"], a["x"], a["lo"], a["hi"])
             assert np.allclose(dx, c["out"], atol=1e-9)
-            nm = sx_rl.next_move(POLICY, ep["R_model"], ep["noise"], target, steps, a["f"], a["x"], a["lo"], a["hi"])
+            nm = sx_rl.next_move(policy, ep["R_model"], ep["noise"], target, steps, a["f"], a["x"], a["lo"], a["hi"])
             assert np.allclose([nm[ax] for ax in sextupoles.AXES], c["out"], atol=1e-9)
             assert np.all(a["x"] + dx >= a["lo"] - 1e-9) and np.all(a["x"] + dx <= a["hi"] + 1e-9)
             assert np.all(np.abs(dx) <= 0.3 + 1e-9)
