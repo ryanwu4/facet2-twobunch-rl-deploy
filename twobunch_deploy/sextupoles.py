@@ -45,7 +45,8 @@ TOLERANCE = {"a1_x": 2.0, "a1_xp": 2.0, "a1_y": 2.0, "a1_yp": 2.0, "off_x": 20.0
 NOISE_FACTOR = 2.5      # one scan's scatter / its split-half estimate, 12-04 repeat pairs (objective check 12-14)
 BETA = 0.7              # m: J's Twiss beta at IPWS1 (alpha 0), both planes
 DRIVE_WEIGHT = 0.7071   # the drive's slopes in amplitude: J weights the drive's action by 0.5 (objective check 12-14)
-LAMBDA = 1e-2           # damping of the least squares, in units of each axis's calibration step
+LAMBDA = 0.05           # damping of the least squares, a fraction of each axis's own weight (Marquardt): x4 after a
+                        # revert, /3 after an accepted move (a damping in axis steps was ~1e-5 of the data: no effect)
 MAX_SCANS = 10          # a correction's scans before it stops, the confirmation included
 DETUNE_AXES = 2         # axes detuned per return trial, drawn at random (Ryan 12-14)
 DETUNE_MM = (0.2, 0.4)  # each detuned axis's size, uniform, either sign
@@ -255,12 +256,13 @@ def report(cal: dict) -> str:
 
 
 def solve(R: np.ndarray, f: np.ndarray, target: np.ndarray, weight: np.ndarray, x: np.ndarray, lo: np.ndarray,
-          hi: np.ndarray, trust: float, span: np.ndarray, lam: float = LAMBDA) -> np.ndarray:
-    """dx minimising ||weight (f - target + R dx)||^2 + lam ||dx / span||^2 with |dx| <= trust and lo <= x + dx
-    <= hi (Yiheng's correction_step)."""
+          hi: np.ndarray, trust: float, lam: float = LAMBDA) -> np.ndarray:
+    """dx minimising ||weight (f - target + R dx)||^2 + lam sum_j H_jj dx_j^2, H = (weight R)^T (weight R), with
+    |dx| <= trust and lo <= x + dx <= hi (Yiheng's correction_step, damped as Levenberg-Marquardt)."""
     from scipy.optimize import lsq_linear
 
-    A = np.vstack([weight[:, None] * R, np.sqrt(lam) * np.diag(1 / span)])
+    WR = weight[:, None] * R
+    A = np.vstack([WR, np.diag(np.sqrt(lam * (WR ** 2).sum(0)))])
     b = np.concatenate([-weight * (f - target), np.zeros(len(x))])
     low = np.minimum(np.maximum(lo - x, -trust), 0.0)
     high = np.maximum(np.minimum(hi - x, trust), 0.0)
@@ -288,7 +290,6 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
     tgt = np.array([(target or {}).get(f, 0.0) for f in FEATURES])
     limits = actuate.state()["write"]["mover"]
     lo, hi = _bounds(axes, limits)
-    span = np.array([STEPS[a] for a in axes])
     lam, history = LAMBDA, []
 
     def scan(note):
@@ -319,7 +320,7 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             break
         f = np.mean(here, axis=0)
         x = np.array([where()[a] for a in axes])
-        dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], span, lam)
+        dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], lam)
         if np.all(np.abs(R @ dx) < noise):
             stop = "the noise floor: the next move would change no feature by more than its noise"
             break
