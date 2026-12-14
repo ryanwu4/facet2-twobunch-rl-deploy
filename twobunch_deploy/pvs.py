@@ -273,6 +273,34 @@ MULTIKNOB_MOVES = ["LI12:SBST:1:PDES", "LI13:SBST:1:PDES", "LI14:SBST:1:PDES"]
 WRITE = {"L1": {"step": 0.25, "budget": 1.0}, "L2": {"step": 0.3, "budget": 1.5}}
 STEP_SCALE = (0.3, 1.5)
 
+# Sextupole writes (12-17 design), made by actuate.py only. The movers: each axis's setpoint, which Zack's sextupole
+# GUI acts on in SERVER mode, and its pot readback (MOVERS above), which a write waits for. The strengths: four of
+# the BC20 sextupole supplies, trimmed to a BDES through the AIDA-PVA magnet service as ops' slc_mags.set_magnets
+# does (the service takes the names in its own order, LGPS:LI20:NNNN), each checked by its BACT.
+MOVER_AXES = {      # axis: (setpoint, pot readback), mm
+    "S1EL_x": ("SIOC:SYS1:ML00:AO551", "SIOC:SYS1:ML00:AO553"),
+    "S1EL_y": ("SIOC:SYS1:ML00:AO556", "SIOC:SYS1:ML00:AO558"),
+    "S2EL_x": ("SIOC:SYS1:ML00:AO501", "SIOC:SYS1:ML00:AO503"),
+    "S2EL_y": ("SIOC:SYS1:ML00:AO506", "SIOC:SYS1:ML00:AO508"),
+    "S2ER_x": ("SIOC:SYS1:ML00:AO516", "SIOC:SYS1:ML00:AO518"),
+    "S2ER_y": ("SIOC:SYS1:ML00:AO521", "SIOC:SYS1:ML00:AO523"),
+    "S1ER_x": ("SIOC:SYS1:ML00:AO566", "SIOC:SYS1:ML00:AO568"),
+    "S1ER_y": ("SIOC:SYS1:ML00:AO571", "SIOC:SYS1:ML00:AO573"),
+}
+S2_COMMON = ("S2EL_x", "S2ER_x")    # moved together they change BC20's R56: held fixed unless asked (Ryan 12-14)
+STRENGTHS = {       # magnet: (BDES, BACT, the magnet service's name), kG
+    "S1EL": ("LI20:LGPS:2145:BDES", "LI20:LGPS:2145:BACT", "LGPS:LI20:2145"),
+    "S2EL": ("LI20:LGPS:2165:BDES", "LI20:LGPS:2165:BACT", "LGPS:LI20:2165"),
+    "S2ER": ("LI20:LGPS:2335:BDES", "LI20:LGPS:2335:BACT", "LGPS:LI20:2335"),
+    "S1ER": ("LI20:LGPS:2365:BDES", "LI20:LGPS:2365:BACT", "LGPS:LI20:2365"),
+}
+MAGNET_SERVICE = "MAGNETSET:BDES"
+# Per kind (Ryan 12-14): the largest change of one axis or magnet in one write, the net change of each from where
+# the session armed, and (movers) the absolute setpoint limit, until Zack gives each mover's (the movers reach about
+# +-3 mm).
+SEXT_WRITE = {"mover": {"step": 0.3, "budget": 1.0, "absolute": 2.0},
+              "strength": {"step": 150.0, "budget": 300.0}}
+
 # PV name -> what it is and the stage that added it
 READ: dict[str, str] = {
     CAMERA: "DTOTR2 XTCAV camera image, raw flat array",
@@ -283,4 +311,5 @@ READ: dict[str, str] = {
     **{name: f"{what}" for name, what in L2.items()},
     **{name: f"{what}" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
     **{name: f"{what}" for name, what in {**BEAM, **SLOW}.items()},
+    **{bdes: f"sextupole {magnet} strength setpoint, kG" for magnet, (bdes, _, _) in STRENGTHS.items()},
 }
