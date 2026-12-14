@@ -318,8 +318,8 @@ READ: dict[str, str] = {
 
 
 # Slice-BPM scans (12-17), slicescan.py: the jaw sweep, its BSA event definition and the signals it records. The names
-# are those Yiheng Ye's code read and wrote on srv01 on 12-04 (slicebpm2027_1204), except where marked "(verify)": those
-# aren't confirmed on srv01 yet (to_srv01/sextupole_pv_check.py), and a scan records None for any that doesn't answer.
+# are those Yiheng Ye's code read and wrote on srv01 on 12-04 (slicebpm2027_1204); the others answered on srv01 on 12-14
+# (to_srv01/sextupole_pv_check.py) but toroid 2452's. A scan records None for any that doesn't answer.
 # The BC20 collimator jaws, left 2085 and right 2086: their motor records' setpoint, readback, moving flag and speed.
 JAWS = {side: {field: f"COLL:LI20:{n}:MOTR.{field}" for field in ("VAL", "RBV", "MOVN", "VELO")}
         for side, n in (("left", 2085), ("right", 2086))}
@@ -328,19 +328,18 @@ JAWS = {side: {field: f"COLL:LI20:{n}:MOTR.{field}" for field in ("VAL", "RBV", 
 EDEF_SLOTS = range(1, 12)
 EDEF = {n: {field: f"EDEF:SYS1:{n}:{field}" for field in ("NAME", "AVGCNT", "MEASCNT", "CTRL", "CNT")}
         for n in EDEF_SLOTS}
-EDEF_VERIFY = ["CNT"]                   # read by his code only with a flag set (bsa.VERIFY_EDEF_CLEAR): (verify)
 # Recorded shot by shot, each from its BSA history buffer <name>HST<slot>: the BPMs his analysis uses (his BPM_PVS, in
-# its order), then the charge of each shot at the injector and in sector 20 and its pulse ID and time (verify: names
-# from the LCLS BSA convention, as SLAC's edef package reads pulse IDs).
+# its order), then the charge of each shot at the injector and in sector 20 and its pulse ID and time (names from the
+# LCLS BSA convention, as SLAC's edef package reads pulse IDs).
 SLICE_BPMS = {f"BPMS:LI20:{bpm}:{q}": f"BPM {bpm} {what}" for bpm in (3156, 3218, 2445)
               for q, what in (("X", "x, mm"), ("Y", "y, mm"), ("TMIT", "charge, electrons"))}
 SLICE_SHOTS = {
-    "TORO:IN10:591:TMIT": "injector toroid, electrons (verify)",
-    "TORO:LI20:2040:TMIT": "sector 20 toroid, electrons (verify)",
-    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (verify: its TMIT and TMITBR didn't answer 12-14)",
-    "PATT:SYS1:1:PULSEID": "pulse ID (verify)",
-    "PATT:SYS1:1:SEC": "time stamp, seconds past the EPICS epoch (verify)",
-    "PATT:SYS1:1:NSEC": "time stamp, nanoseconds (verify)",
+    "TORO:IN10:591:TMIT": "injector toroid, electrons",
+    "TORO:LI20:2040:TMIT": "sector 20 toroid, electrons",
+    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (none of its PVs answered on 12-14: recorded as None)",
+    "PATT:SYS1:1:PULSEID": "pulse ID",
+    "PATT:SYS1:1:SEC": "time stamp, seconds past the EPICS epoch",
+    "PATT:SYS1:1:NSEC": "time stamp, nanoseconds",
 }
 HISTORY = {n: {name: f"{name}HST{n}" for name in [*SLICE_BPMS, *SLICE_SHOTS]} for n in EDEF_SLOTS}
 # Checked before each scan (Yiheng's preflight_check; the TCAV's amplitude is TCAV_AMPLITUDE)
@@ -371,7 +370,7 @@ SLICE_WRITE = [*(JAWS[side][field] for side in JAWS for field in ("VAL", "VELO")
 SLICE_READ = {
     **{JAWS[side][field]: f"BC20 {side} jaw {what}" for side in JAWS for field, what in
        (("VAL", "setpoint, mm"), ("RBV", "readback, mm"), ("MOVN", "moving (1)"), ("VELO", "speed, mm/s"))},
-    **{EDEF[n][field]: f"BSA event definition {n} {what}" + (" (verify)" if field in EDEF_VERIFY else "")
+    **{EDEF[n][field]: f"BSA event definition {n} {what}"
        for n in EDEF_SLOTS for field, what in (("NAME", "name"), ("AVGCNT", "pulses averaged"),
                                                ("MEASCNT", "measurements to take"), ("CTRL", "on / off"),
                                                ("CNT", "measurements taken"))},
