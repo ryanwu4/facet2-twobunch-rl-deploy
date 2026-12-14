@@ -14,6 +14,9 @@ coordinate is its net move from the arm point, in mm.
                             the response fitted with a drift linear in time; back to the start
   correct(measure, R, ...)  measure, solve, move, measure, update R (Broyden), until every feature is within its
                             tolerance of the target, confirmed by one more scan
+  return_test(measure, ...) blocks of return trials: the reference where the beam is, then per block one detune of
+                            two axes, and each method in shuffled order corrects back to the reference, then back to
+                            the arm point
 """
 from __future__ import annotations
 
@@ -41,6 +44,8 @@ BETA = 0.7              # m: J's Twiss beta at IPWS1 (alpha 0), both planes
 DRIVE_WEIGHT = 0.7071   # the drive's slopes in amplitude: J weights the drive's action by 0.5 (objective check 12-14)
 LAMBDA = 1e-2           # damping of the least squares, in units of each axis's calibration step
 MAX_SCANS = 10          # a correction's scans before it stops, the confirmation included
+DETUNE_AXES = 2         # axes detuned per return trial, drawn at random (Ryan 12-14)
+DETUNE_MM = (0.2, 0.4)  # each detuned axis's size, uniform, either sign
 
 
 def design(n_runs: int, n_axes: int = len(AXES)) -> np.ndarray:
@@ -317,3 +322,43 @@ def _bounds(axes: list[str], limits: dict) -> tuple[np.ndarray, np.ndarray]:
         lo.append(here[a] + low + 1e-6)
         hi.append(here[a] + high - 1e-6)
     return np.array(lo), np.array(hi)
+
+
+def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None = None,
+                approve_first: bool = True) -> list[dict]:
+    """Blocks of return trials (Ryan 12-14). Needs a session armed with movers at its arm point (net 0). Each block
+    draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign) and runs every method of `methods`
+    ({name: response R, features x axes, per mm}) in shuffled order: a scan at the arm point, whose mean with the scan
+    before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
+    every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
+    first trial if `approve_first`); back to the arm point. A trial's score is its scans to within tolerance (or its
+    stop), its final miss and J. Returns the trials, each also saved."""
+    net = actuate.state()["net"].get("mover", {})
+    if any(abs(v) > 1e-6 for v in net.values()):
+        raise RuntimeError("return_test() needs the movers at the arm point (net 0): go_to(zeros) or undo_all() first")
+    rng = np.random.default_rng(seed)
+    bases = [measure()]
+    zero, approved, trials = {a: 0.0 for a in AXES}, set(), []
+    for block in range(blocks):
+        axes = [str(a) for a in rng.choice(list(AXES), DETUNE_AXES, replace=False)]
+        detune = {a: float(rng.choice([-1, 1]) * rng.uniform(*DETUNE_MM)) for a in axes}
+        order = [str(m) for m in rng.permutation(list(methods))]
+        print(f"block {block + 1}/{blocks}: detune " + ", ".join(f"{a} {d:+.3f}" for a, d in detune.items())
+              + f" mm; order {order}")
+        for method in order:
+            bases.append(measure())
+            reference = {f: float(np.mean([b["features"][f] for b in bases[-2:]])) for f in FEATURES}
+            go_to(detune)
+            out = correct(measure, methods[method], noise, target=reference,
+                          approve=approve_first and method not in approved)
+            approved.add(method)
+            last = out["history"][-1]
+            trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,
+                     "base_scans": [b.get("path") for b in bases[-2:]], "stop": out["stop"],
+                     "within": out["within"], "scans": len(out["history"]), "final_miss": last["miss"],
+                     "final_J": last["J"], "correction": out["path"]}
+            trial["path"] = str(session.save_record("slice", "return_trial", trial))
+            trials.append(trial)
+            print(f"  {method}: {trial['scans']} scans, {out['stop']}")
+            go_to(zero)
+    return trials
