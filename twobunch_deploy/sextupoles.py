@@ -556,3 +556,50 @@ def _pairs(measure, read_lps, pairs, out) -> None:
                                            for f in FEATURES + CURVATURE if f in plus["features"]}}
         print(f"{name}: spacing {out[name]['lps_per_unit']['spacing_um']:+.1f} um and drive sigma_z "
               f"{out[name]['lps_per_unit']['drive_sigma_z_um']:+.1f} um per {'mm' if name != 'L1' else 'deg'}")
+
+
+def slice_measure(settings: dict | None = None) -> dict:
+    """One automatic slice scan (slicescan.scan), as calibrate(), correct(), return_test() and the others take it: its
+    features, J and record; its figure saved next to the record (for the monitor), not drawn here."""
+    import matplotlib.pyplot as plt
+
+    from . import slicescan, viz
+
+    scan = slicescan.scan(settings)
+    fig = viz.slice_scan(scan.record, scan.shots, scan.objective)
+    fig.savefig(session.local(scan.path).with_suffix(".png"))
+    plt.close(fig)
+    f = scan.record["features"]
+    return {"features": f, "sdelta": {"wit": f["wit_sdelta"], "dri": f["dri_sdelta"]},
+            "J": scan.record["objective"]["J"], "path": scan.path}
+
+
+def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_polarity: str = "+",
+               tries: int = 3):
+    """A read_lps() for strength_test() and coupling_pairs(): you are asked to turn the TCAV on (toggler) and its
+    amplitude is read back; advise.step() (which parks the jaws) until a reading is valid (`tries` at most; None if none
+    is); then you are asked to turn the TCAV off, read back too, since the next slice scan needs it off. 30 s steps:
+    the beam runs at 5 Hz."""
+    from . import advise, machine, pvs, slicescan
+
+    def tcav(on: bool) -> None:
+        while True:
+            input(f"turn the TCAV {'ON (toggler)' if on else 'OFF'}, then press Enter ")
+            amplitude = machine.get(pvs.TCAV_AMPLITUDE)
+            if (amplitude > slicescan.TCAV_OFF_MV) == on:
+                return
+            print(f"the XTCAV reads {amplitude:.2f} MV: not {'on' if on else 'off'} yet")
+
+    def read() -> dict | None:
+        tcav(True)
+        try:
+            for _ in range(tries):
+                r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                if advise.values(r) is not None:
+                    return {**r.record["reading"], "path": r.path}
+                print("LPS reading not valid: another step")
+            return None
+        finally:
+            tcav(False)
+
+    return read

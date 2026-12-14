@@ -41,7 +41,7 @@ import time
 
 import numpy as np
 
-from . import actuate, controller, es, machine, pvs, screen, session, simplex
+from . import actuate, controller, es, machine, pvs, screen, session, simplex, slicescan
 
 POLICY = "nf_screen_full_s0"
 GOAL_READINGS = 3       # record_goal() averages this many valid readings
@@ -143,6 +143,10 @@ def step(background, streak_um_per_deg: float, seconds: float = 15, cut_polarity
     after it. A valid reading with a drop in its drive charge fraction (_drop()) is held like an invalid one. Only the
     latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which over a day's steps
     would fill the kernel's memory (12-02); the step's files on disk keep them all."""
+    if slicescan.SCANNED and not slicescan.out_of_beam():    # a slice scan in this kernel left the jaws in (12-17)
+        print("the collimator jaws are in the beam: parking them before the LPS step")
+        if not slicescan.park():
+            raise RuntimeError("the jaws didn't reach park: no LPS step (move them out by hand, then step again)")
     before, began = actuate.writes, time.time()
     reading = session.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
     if _readings:

@@ -40,6 +40,9 @@ PARK = {"left": -10.0, "right": 10.0}   # mm, out of the beam (his)
 PARK_SPEED = 0.5            # mm/s (his: the jaws' default 0.25 is too slow)
 PARK_TIMEOUT_S = 60.0
 PARKED_TOL_MM = 0.1
+CLEAR_MM = 2.5              # the jaws are out of the beam when the left one is below -CLEAR_MM and the right one above
+                            # +CLEAR_MM: ops leave them at -3 / +3 (12-14 PV check); the beam spans about -1.7 .. +0.7
+SCANNED = False             # set by this kernel's first scan(): from then on advise.step() checks the jaws
 _JAW_WRITES = [pvs.JAWS[side][field] for side in pvs.JAWS for field in ("VAL", "VELO")]
 
 
@@ -160,6 +163,12 @@ def park(wait: bool = True) -> bool:
     if wait:
         wait_for_jaws(PARK["left"], PARK["right"], PARKED_TOL_MM, PARK_TIMEOUT_S)
     return parked()
+
+
+def out_of_beam() -> bool:
+    """Whether both jaws have stopped clear of the beam (CLEAR_MM): parked, or at ops' open setting."""
+    left, right = jaw_readbacks()
+    return left <= -CLEAR_MM and right >= CLEAR_MM and not _moving()
 
 
 def parked() -> bool:
@@ -309,6 +318,8 @@ def scan(settings: dict | None = None, note: str = "") -> Scan:
     the jaws to park, Ctrl-C held until both are sent. A hold waits for the jaws to reach park (PARK_TIMEOUT_S); an
     accepted scan returns without waiting (about 20 s from the sweep's end at PARK_SPEED), and park() waits.
     """
+    global SCANNED
+    SCANNED = True
     s = {**SETTINGS, **(settings or {})}
     record = {"start": datetime.datetime.now().isoformat(timespec="milliseconds"), "settings": s, "note": note,
               "code_sha256": session.code_sha256(), "attempts": []}

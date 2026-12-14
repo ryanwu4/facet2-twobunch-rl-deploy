@@ -198,3 +198,24 @@ def test_h5_read_by_his_load_scan(ioc, tmp_path):
     energy = slicebpm.E0 + slicebpm.E_SLOPE * np.array(r["per_shot"]["X_2445"])[kept]
     assert np.array_equal(y["df"]["energy"], energy)
     assert y["saved_analyzed"]["energy"] == y["df"]["energy"] and y["objective"]["J"] == r["objective"]["J"]
+
+
+MEASURE = """
+import json
+from twobunch_deploy import sextupoles, slicescan
+m = sextupoles.slice_measure()
+print(json.dumps({"keys": sorted(m), "n": len(m["features"]), "J": m["J"], "path": m["path"],
+                  "scanned": slicescan.SCANNED, "sdelta": m["sdelta"]}))
+"""
+
+
+@needs_scans
+def test_slice_measure(ioc, tmp_path):
+    """sextupoles.slice_measure(): one scan, as the tuning functions take it, its figure saved and not drawn."""
+    out, err = ioc.child(tmp_path, MEASURE).communicate(timeout=180)
+    m = json.loads(out.splitlines()[-1])
+    r = record(tmp_path, m["path"])
+    assert m["keys"] == ["J", "features", "path", "sdelta"] and m["scanned"]
+    assert m["J"] == r["objective"]["J"] and m["n"] == len(r["features"])
+    assert m["sdelta"] == {"wit": r["features"]["wit_sdelta"], "dri": r["features"]["dri_sdelta"]}
+    assert (tmp_path / m["path"]).with_suffix(".png").exists()
