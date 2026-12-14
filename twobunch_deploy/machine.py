@@ -5,6 +5,7 @@
   gain, pixel size, and where its array comes from and its size
 - updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
 - describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
+- arrays(): one read of several waveform PVs, every element (the BSA history buffers of a slice scan, slicescan.py)
 """
 from __future__ import annotations
 
@@ -143,6 +144,30 @@ def describe(names: list[str]) -> dict:
             got[pv.pvname] = {"value": value.item() if hasattr(value, "item") else value, "elements": pv.nelm,
                               "units": meta.get("units"), "host": pv.host, "timestamp": meta["timestamp"],
                               "severity": meta["severity"]}
+        return got
+    finally:
+        for pv in channels:
+            pv.disconnect()
+
+
+def arrays(names: list[str]) -> dict:
+    """One read of each waveform PV in `names`, without subscribing: {name: float array of the elements it holds now},
+    or {name: None} if it doesn't connect within 2 s of the call or then doesn't answer within 2 s. Raises ValueError
+    if a name isn't in pvs.READ. Connects to all of them at once, as describe() does, so names that don't exist cost
+    2 s in all.
+    """
+    for name in names:
+        if name not in pvs.READ:
+            raise ValueError(f"{name} is not in pvs.READ")
+    channels = [epics.PV(name, auto_monitor=False) for name in names]
+    deadline = time.time() + 2
+    try:
+        got = {}
+        for pv in channels:
+            value = None
+            if pv.wait_for_connection(timeout=max(0.0, deadline - time.time())):
+                value = pv.get(timeout=2, use_monitor=False)
+            got[pv.pvname] = None if value is None else np.atleast_1d(np.asarray(value, float))
         return got
     finally:
         for pv in channels:

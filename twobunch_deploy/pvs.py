@@ -1,7 +1,8 @@
 """Every PV the package may read, and the few it may write (v2), as literal strings.
 
 PV names appear nowhere else in the package or the notebook (tests/test_read_only.py checks), so each
-stage's PR shows exactly which PVs it adds. Only actuate.py writes, and only what WRITE lists.
+stage's PR shows exactly which PVs it adds. Only actuate.py writes (what WRITE, MOVER_AXES and STRENGTHS list) and
+slicescan.py (the jaws and event definitions in SLICE_WRITE).
 """
 
 # The RAW plugin's array: the camera driver's output (port PS107) with no plugin in between, the same arrays
@@ -314,3 +315,70 @@ READ: dict[str, str] = {
     **{name: f"{what}" for name, what in {**BEAM, **SLOW}.items()},
     **{bdes: f"sextupole {magnet} strength setpoint, kG" for magnet, (bdes, _, _) in STRENGTHS.items()},
 }
+
+
+# Slice-BPM scans (12-17), slicescan.py: the jaw sweep, its BSA event definition and the signals it records. The names
+# are those Yiheng Ye's code read and wrote on srv01 on 12-04 (slicebpm2027_1204), except where marked "(verify)": those
+# aren't confirmed on srv01 yet (to_srv01/sextupole_pv_check.py), and a scan records None for any that doesn't answer.
+# The BC20 collimator jaws, left 2085 and right 2086: their motor records' setpoint, readback, moving flag and speed.
+JAWS = {side: {field: f"COLL:LI20:{n}:MOTR.{field}" for field in ("VAL", "RBV", "MOVN", "VELO")}
+        for side, n in (("left", 2085), ("right", 2086))}
+# BSA event definitions, the slots Yiheng's bsa.py looks for a free one in: the name a user reserves one with (empty when
+# free), the pulses averaged per measurement, the measurements to take, on (1) / off (0), and the measurements taken.
+EDEF_SLOTS = range(1, 12)
+EDEF = {n: {field: f"EDEF:SYS1:{n}:{field}" for field in ("NAME", "AVGCNT", "MEASCNT", "CTRL", "CNT")}
+        for n in EDEF_SLOTS}
+EDEF_VERIFY = ["CNT"]                   # read by his code only with a flag set (bsa.VERIFY_EDEF_CLEAR): (verify)
+# Recorded shot by shot, each from its BSA history buffer <name>HST<slot>: the BPMs his analysis uses (his BPM_PVS, in
+# its order), then the charge of each shot at the injector and in sector 20 and its pulse ID and time (verify: names
+# from the LCLS BSA convention, as SLAC's edef package reads pulse IDs).
+SLICE_BPMS = {f"BPMS:LI20:{bpm}:{q}": f"BPM {bpm} {what}" for bpm in (3156, 3218, 2445)
+              for q, what in (("X", "x, mm"), ("Y", "y, mm"), ("TMIT", "charge, electrons"))}
+SLICE_SHOTS = {
+    "TORO:IN10:591:TMIT": "injector toroid, electrons (verify)",
+    "TORO:LI20:2040:TMIT": "sector 20 toroid, electrons (verify)",
+    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (verify)",
+    "PATT:SYS1:1:PULSEID": "pulse ID (verify)",
+    "PATT:SYS1:1:SEC": "time stamp, seconds past the EPICS epoch (verify)",
+    "PATT:SYS1:1:NSEC": "time stamp, nanoseconds (verify)",
+}
+HISTORY = {n: {name: f"{name}HST{n}" for name in [*SLICE_BPMS, *SLICE_SHOTS]} for n in EDEF_SLOTS}
+# Checked before each scan (Yiheng's preflight_check; the TCAV's amplitude is TCAV_AMPLITUDE)
+BEAM_RATE = "EVNT:SYS1:1:BEAMRATE"
+BC20_FEEDBACK = "PHYS:SYS1:1:F2LFB_BC20E"
+# The BC20 sextupoles' supplies (S3EL and S3ER are two magnets each), named as in MAGNETS, and Q0D's
+SEXTUPOLES = {"S1EL": "LI20:LGPS:2145", "S2EL": "LI20:LGPS:2165", "S3EL": "LI20:LGPS:2195", "S3ER": "LI20:LGPS:2275",
+              "S2ER": "LI20:LGPS:2335", "S1ER": "LI20:LGPS:2365"}
+SEXTUPOLE_BDES = {name: f"{supply}:BDES" for name, supply in SEXTUPOLES.items()}
+SEXTUPOLE_BACT = {name: f"{supply}:BACT" for name, supply in SEXTUPOLES.items()}    # in MAGNETS
+Q0D = "LI20:LGPS:3141:BACT"             # in MAGNETS: the analysis's transport from BPM 3156 to 3218 needs it
+Q0D_BDES = "LI20:LGPS:3141:BDES"
+# Read once before each scan, never during it: the movers (MOVERS), the magnets (MAGNETS: Q0D, the final-focus quads
+# and correctors, the LI19 quads, the sextupoles' BACTs), L1's and L2's setpoints (SLICE_SETPOINTS), and these.
+SLICE_SLOW = {
+    Q0D_BDES: "Q0D supply setpoint, kG",
+    **{SEXTUPOLE_BDES[name]: f"sextupole {name} supply setpoint (verify)" for name in SEXTUPOLES},
+    "BPMS:LI20:2147:TMIT57": "BPM 2147 charge, Sergei Kladov's loss signal (verify)",
+}
+SLICE_SETPOINTS = [*L1_SETPOINTS, *(n for n in L2 if n.endswith("PDES"))]
+# To read once before each scan when their names are confirmed (sextupole_pv_check.py): the BC20 quads, Q6E, the BC20
+# bend energy and the TCAV toggler's state.
+SLICE_SLOW_LATER: dict[str, str] = {}
+# The only PVs slicescan.py writes: the jaws' setpoints and speeds, and the event definitions' control PVs.
+SLICE_WRITE = [*(JAWS[side][field] for side in JAWS for field in ("VAL", "VELO")),
+               *(EDEF[n][field] for n in EDEF_SLOTS for field in ("NAME", "AVGCNT", "MEASCNT", "CTRL"))]
+# This section's names, all added to READ
+SLICE_READ = {
+    **{JAWS[side][field]: f"BC20 {side} jaw {what}" for side in JAWS for field, what in
+       (("VAL", "setpoint, mm"), ("RBV", "readback, mm"), ("MOVN", "moving (1)"), ("VELO", "speed, mm/s"))},
+    **{EDEF[n][field]: f"BSA event definition {n} {what}" + (" (verify)" if field in EDEF_VERIFY else "")
+       for n in EDEF_SLOTS for field, what in (("NAME", "name"), ("AVGCNT", "pulses averaged"),
+                                               ("MEASCNT", "measurements to take"), ("CTRL", "on / off"),
+                                               ("CNT", "measurements taken"))},
+    **{HISTORY[n][name]: f"BSA history, event definition {n}: {({**SLICE_BPMS, **SLICE_SHOTS})[name]}"
+       for n in EDEF_SLOTS for name in HISTORY[n]},
+    BEAM_RATE: "beam rate, Hz",
+    BC20_FEEDBACK: "BC20 energy feedback, 0 when off",
+    **SLICE_SLOW,
+}
+READ.update(SLICE_READ)
