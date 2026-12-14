@@ -1,6 +1,8 @@
 """sextupoles.py, calibration and correction, with the writes on the soft IOC (pots follow setpoints) and a simulated
 beam: the features are linear in the mover setpoints (a response near the 12-04 measured columns' size), plus noise
 and drift. They run only where the soft IOC's DAQ data are (conftest.py)."""
+import time
+
 import numpy as np
 import pytest
 
@@ -169,3 +171,44 @@ def test_strength_test_restores_and_fits(sext):
     assert test["lps_spacing_um_per_kG"]["S2EL"] == pytest.approx(0.02, abs=1e-6)
     for m in magnets:
         assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
+
+
+@needs_daq
+def test_write_test(sext, monkeypatch):
+    actuate.arm("test", movers=True, lps=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    out = sextupoles.write_test()
+    assert len(out) == 2 and all(e["arrived"] for e in out)
+    assert abs(actuate.state()["net"]["mover"]["S2EL_y"]) < 1e-9
+    import epics
+    epics.caput("SIM:MOVERS:FROZEN", 1, wait=True)              # the GUI not in SERVER mode
+    with pytest.raises(actuate.NotArrived):
+        sextupoles.write_test()
+
+
+@needs_daq
+def test_coupling_pairs(sext, monkeypatch):
+    """Both S2 x movers together (the only way they move the same way) and L1, each 0, +h, 0, -h with a scan and an
+    LPS reading; the slopes come out of the simulated readings; everything back at the start."""
+    monkeypatch.setattr(actuate, "QUIET_S", 1.0)
+    time.sleep(4)                                               # the replay has ended: the stand-in PREQs are still
+    preq = {n: machine.get(n) for n in pvs.L1_SETPOINTS}
+    try:
+        actuate.arm("test", movers=True)
+        beam = Beam(np.zeros(len(sextupoles.FEATURES)), actuate.mover_setpoints())
+
+        def lps():
+            net = actuate.state()["net"]
+            common = net.get("mover", {}).get("S2EL_x", 0.0) + net.get("mover", {}).get("S2ER_x", 0.0)
+            return {"spacing_um": 150 - 33 * common + 45 * net.get("L1", 0.0), "drive_sigma_z_um": 40 + 7 * common}
+
+        out = sextupoles.coupling_pairs(beam, lps, h_mm=0.2, l1_deg=0.5)
+        assert out["S2_common_x"]["lps_per_unit"]["spacing_um"] == pytest.approx(-66, abs=1e-6)  # per mm of each
+        assert out["L1"]["lps_per_unit"]["spacing_um"] == pytest.approx(45, abs=1e-6)
+        net = actuate.state()["net"]
+        assert abs(net["L1"]) < 1e-9 and all(abs(v) < 1e-9 for v in net["mover"].values())
+    finally:
+        actuate.disarm()
+        for n, v in preq.items():
+            import epics
+            epics.caput(n, v, wait=True)
