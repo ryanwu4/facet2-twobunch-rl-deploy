@@ -563,26 +563,28 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     Without both polarities, an off frame or a cut the reading is invalid (its checks say which), but everything the
     frames allow is still computed and recorded. Saves steps/step_<time>.json (the reading and its checks,
     counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV, each bunch-length
-    and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read just
-    before it (None if it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag,
-    drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same, every update, the
-    reference and the two median frames).
+    and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read once
+    just after it, while the frames are processed (None if it didn't answer), timing (reads_after_reading: how long
+    the step waited for those reads after the processing), peak memory, and each frame's pulse ID, timestamp,
+    readbacks, tag, drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same,
+    every update, the reference and the two median frames).
     """
     import resource
     import numpy as np
     from . import acquire, machine, pvs, screen
 
     start = time.perf_counter()
-    before = machine.describe([*pvs.MAGNETS, *pvs.SLOW])        # one read each, outside the capture (SLC among them)
-    read_before = time.perf_counter()
     capture = acquire.capture(seconds, drop_s)
     if not capture.frames:
         raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     captured = time.perf_counter()
+    # one read each, outside the capture (SLC among them), while the frames are processed (12-14: ~1 s off each step)
+    reads = machine.describe_later([*pvs.MAGNETS, *pvs.SLOW])
     crops = np.stack([screen.trained_frame(f.data, capture.camera) for f in capture.frames])
     x = screen.x_positions(capture.camera["RESOLUTION"])
     read = screen.read_step(crops, capture.tags, capture.drop, background.image, x, streak_um_per_deg, cut_polarity)
     done = time.perf_counter()
+    read_once = reads.result()
 
     reference = None
     if read.reference is not None:
@@ -621,9 +623,10 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "phases": {name: acquire.summarise(capture.updates, name) for name in [*pvs.L1, *pvs.L2]},
         "drift": {name: acquire.summarise(capture.updates, name) for name in [*pvs.BLEN, *pvs.DRIFT]},
         "beam": {name: acquire.summarise(capture.updates, name) for name in pvs.BEAM},
-        "magnets": {name: None if before[name] is None else before[name]["value"] for name in pvs.MAGNETS},
-        "slow": {name: None if before[name] is None else before[name]["value"] for name in pvs.SLOW},
-        "timing_s": {"capture": captured - start, "read_before": read_before - start, "reading": done - captured},
+        "magnets": {name: None if read_once[name] is None else read_once[name]["value"] for name in pvs.MAGNETS},
+        "slow": {name: None if read_once[name] is None else read_once[name]["value"] for name in pvs.SLOW},
+        "timing_s": {"capture": captured - start, "reading": done - captured,
+                     "reads_after_reading": time.perf_counter() - done},
         "peak_memory_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         "per_frame": {"pulse_id": [f.pulse_id for f in capture.frames],
                       "timestamp": [f.timestamp for f in capture.frames],

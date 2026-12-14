@@ -405,8 +405,8 @@ def test_step(replay, tmp_path, monkeypatch):
         assert r.record["beam"][name] == {"updates": 1, "median": value, "first": value, "last": value, "zeros": 0,
                                           "nans": 0, "sentinels": 0}
     assert r.record["magnets"] == magnet_values()
-    assert r.record["slow"] == SLOW_STAND_IN                      # read once before the capture
-    assert 0 < r.record["timing_s"]["read_before"] < r.record["timing_s"]["capture"]
+    assert r.record["slow"] == SLOW_STAND_IN                      # read once, while the frames were processed
+    assert 0 <= r.record["timing_s"]["reads_after_reading"] < r.record["timing_s"]["reading"]
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
     assert r.path.startswith(f"{session.SHIFT}/steps/step_")                     # relative to DATA
     np.testing.assert_equal(json.loads(session.local(r.path).read_text()), json.loads(json.dumps(r.record)))
