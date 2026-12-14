@@ -410,6 +410,7 @@ def test_step(replay, tmp_path, monkeypatch):
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
     assert r.path.startswith(f"{session.SHIFT}/steps/step_")                     # relative to DATA
     np.testing.assert_equal(json.loads(session.local(r.path).read_text()), json.loads(json.dumps(r.record)))
+    session._npz_saving.result()                                  # written in the background
     saved = np.load(session.local(r.path).with_suffix(".npz"))
     assert np.array_equal(saved["crops"], crops) and np.array_equal(saved["reference_shifts"], expected.reference.shifts)
     r.show()

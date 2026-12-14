@@ -154,6 +154,7 @@ def test_latest_step_and_health(replay, monkeypatch):
     background = session.Background(screen.pedestal(np.stack([pil_crop(f) for f in data])), "pedestal", {})
     replay("step")
     session.step(background, 1100.0, seconds=19, drop_s=2.0)
+    session._npz_saving.result()                                  # its .npz, written in the background
     fig = monitor.latest_step()
     assert fig is not None and "step_" in fig._suptitle.get_text()
     newest = sorted(session.DATA.glob("*/steps/step_*.json"))[-1]

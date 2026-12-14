@@ -24,6 +24,7 @@ Records from before 12-06 are in day folders, data/<date>_<stage>/ (S1-S9, V2), 
 the host; the readers (monitor.py, tools/session_table.py) read both."""
 from __future__ import annotations
 
+import concurrent.futures
 import datetime
 import getpass
 import hashlib
@@ -536,6 +537,10 @@ def frame_arrays(capture) -> dict:
             "update_value": [u.value for u in capture.updates]}
 
 
+_npz_writer = concurrent.futures.ThreadPoolExecutor(max_workers=1)   # step()'s .npz, written in the background
+_npz_saving = None                                                   # the newest step's .npz write (a Future)
+
+
 class Reading(NamedTuple):
     """A step()'s reading: its record (saved as JSON at `path`), each polarity's median frame and the capture's
     updates (machine.Update), for show()."""
@@ -567,7 +572,8 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     just after it, while the frames are processed (None if it didn't answer), timing (reads_after_reading: how long
     the step waited for those reads after the processing), peak memory, and each frame's pulse ID, timestamp,
     readbacks, tag, drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same,
-    every update, the reference and the two median frames).
+    every update, the reference and the two median frames). The .npz is written in a background thread, so step()
+    returns once the record is saved; the next step() waits for it and raises if writing it failed.
     """
     import resource
     import numpy as np
@@ -639,7 +645,11 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     if read.reference is not None:
         arrays.update(reference_image=read.reference.image, reference_centroids=read.reference.centroids,
                       reference_shifts=read.reference.shifts)
-    np.savez_compressed(path.with_suffix(".npz"), **arrays)
+    # in the background: compressing every frame takes ~3 s, which the proposal and its writes need not wait for (12-14)
+    global _npz_saving
+    previous, _npz_saving = _npz_saving, _npz_writer.submit(np.savez_compressed, path.with_suffix(".npz"), **arrays)
+    if previous is not None:
+        previous.result()           # the step before's, written long since: raises here, once, if writing it failed
     return Reading(record, relative(path), read.medians, capture.updates)
 
 
