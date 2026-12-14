@@ -36,9 +36,11 @@ with h5py.File(path) as f:
     step_stamps = list(zip(attrs["NDArrayEpicsTSSec"][:].tolist(), attrs["NDArrayEpicsTSnSec"][:].tolist()))
 daq_frames, stamps = step_frames[first:last], step_stamps[first:last]
 tcav, per_shot = tcav_readbacks(), per_shot_values()
+magnets = magnet_values()
 phases = {**{name: ChannelDouble(value=0.0) for name in PER_SHOT},
           **{name: ChannelDouble(value=value) for name, value in
-             {**constant_values(), **DRIFT_STAND_IN, **BEAM_STAND_IN, **SLOW_STAND_IN, **magnet_values()}.items()}}
+             {**constant_values(), **DRIFT_STAND_IN, **BEAM_STAND_IN, **SLOW_STAND_IN, **magnets}.items()},
+          **{bdes: ChannelDouble(value=magnets[bact]) for bdes, bact, _ in pvs.STRENGTHS.values()}}
 
 T = screen.TRAINED
 sensor = np.full((last - first, 964, 1292), 31, "int16")                  # 31: the live dark level
@@ -99,4 +101,24 @@ class Camera(PVGroup):
                 await async_lib.library.sleep(0.1)
 
 
-run({**Camera(prefix="").pvdb, **settings, **phases}, interfaces=["127.0.0.1"])
+START = {name: phases[name].value for pair in pvs.MOVER_AXES.values() for name in pair}
+
+
+class Movers(PVGroup):
+    """The sextupole movers' pots follow their setpoints' changes at 1 mm/s, keeping their stand-in offsets (+0.1 mm),
+    as the GUI in SERVER mode moves the movers; a nonzero SIM:MOVERS:FROZEN stops them, as a GUI that isn't in SERVER
+    mode."""
+    frozen = pvproperty(name="SIM:MOVERS:FROZEN", value=0)
+
+    @frozen.scan(period=0.1)
+    async def frozen(self, instance, async_lib):
+        if instance.value:
+            return
+        for setpoint, pot in pvs.MOVER_AXES.values():
+            target = START[pot] + (phases[setpoint].value - START[setpoint])     # exactly the start value when back
+            gap = target - phases[pot].value
+            if gap:
+                await phases[pot].write(target if abs(gap) <= 0.1 else phases[pot].value + 0.1 * (1 if gap > 0 else -1))
+
+
+run({**Camera(prefix="").pvdb, **Movers(prefix="").pvdb, **settings, **phases}, interfaces=["127.0.0.1"])
