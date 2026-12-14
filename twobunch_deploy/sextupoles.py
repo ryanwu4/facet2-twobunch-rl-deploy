@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 
-from . import actuate, session
+from . import actuate, pvs, session
 
 AXES = {    # axis: {mover: mm of the mover per mm of the axis}
     "S1EL_x": {"S1EL_x": 1.0}, "S1EL_y": {"S1EL_y": 1.0}, "S1ER_x": {"S1ER_x": 1.0}, "S1ER_y": {"S1ER_y": 1.0},
@@ -35,6 +35,8 @@ STEPS = {"S1EL_x": 0.5, "S1EL_y": 0.5, "S1ER_x": 0.5, "S1ER_y": 0.5,       # cal
          "S2EL_y": 0.2, "S2ER_y": 0.2, "S2_opp_x": 0.2}
 PLANES = ("x", "xp", "y", "yp")
 FEATURES = [f"{b}_a1_{u}" for b in ("wit", "dri") for u in PLANES] + [f"off_{u}" for u in PLANES]
+CURVATURE = [f"{b}_a2_{u}" for b in ("wit", "dri") for u in PLANES]     # m or rad per unit deviation squared
+STRENGTH_STEP = 150.0   # kG BDES, the strength test's +-h on every magnet (Ryan 12-14)
 # Tolerances: the slopes are dispersion (mm, mrad per unit energy deviation), the offsets drive - witness (um, urad);
 # Sergei's 20 um / 20 urad at the IP is 2 mm / 2 mrad of dispersion at the bunches' 1 % energy gap.
 TOLERANCE = {"a1_x": 2.0, "a1_xp": 2.0, "a1_y": 2.0, "a1_yp": 2.0, "off_x": 20.0, "off_xp": 20.0, "off_y": 20.0,
@@ -167,24 +169,24 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     return cal
 
 
-def fit(rows: list[dict], axes: list[str], centre: dict) -> dict:
+def fit(rows: list[dict], axes: list[str], centre: dict, features: list[str] = FEATURES) -> dict:
     """Per feature, least squares f = c + R (x - centre) + drift t over the scans `rows`. The noise is the base scans'
     scatter about the fit when there are at least four, else NOISE_FACTOR times the pooled split-half estimate."""
     X = np.array([[r["x"][a] - centre[a] for a in axes] for r in rows])
     t = np.array([r["t"] for r in rows]) / 3600
     A = np.column_stack([np.ones(len(rows)), X, t])
-    Y = np.array([[r["features"][f] for f in FEATURES] for r in rows])
+    Y = np.array([[r["features"][f] for f in features] for r in rows])
     if len(rows) <= A.shape[1]:
         raise ValueError(f"{len(rows)} scans for {A.shape[1]} unknowns per feature")
     B, *_ = np.linalg.lstsq(A, Y, rcond=None)
     resid = Y - A @ B
     split = np.array([np.sqrt(np.mean([(r["features"][f + "_A"] - r["features"][f + "_B"]) ** 2 for r in rows])) / 2
-                      for f in FEATURES])
+                      for f in features])
     base = [i for i, r in enumerate(rows) if r["kind"] == "base"]
     noise = (np.sqrt((resid[base] ** 2).sum(0) / max(len(base) - 1, 1)) if len(base) >= 4 else NOISE_FACTOR * split)
     se = np.sqrt(np.outer(np.diag(np.linalg.pinv(A.T @ A)), (resid ** 2).sum(0) / (len(rows) - A.shape[1])))
     sdelta = {b: float(np.mean([r["sdelta"][b] for r in rows])) for b in ("wit", "dri")}
-    return {"time": datetime.datetime.now().isoformat(timespec="seconds"), "axes": axes, "features": FEATURES,
+    return {"time": datetime.datetime.now().isoformat(timespec="seconds"), "axes": axes, "features": features,
             "R": B[1:1 + len(axes)].T.tolist(), "se": se[1:1 + len(axes)].T.tolist(), "c0": B[0].tolist(),
             "drift_per_h": B[-1].tolist(), "noise": noise.tolist(), "split_half": split.tolist(), "sdelta": sdelta,
             "scans": [{"kind": r["kind"], "t": r["t"], "x": r["x"], "path": r.get("path"), "J": r["J"]} for r in rows]}
@@ -206,7 +208,7 @@ def report(cal: dict) -> str:
         "singular values (noise units per step): " + " ".join(f"{v:.1f}" for v in sv),
         "near-parallel axes: " + (", ".join(pairs) or "none"),
         "weak axes (largest effect per step < 5 noise): " + (", ".join(weak) or "none"),
-        "noise per scan: " + ", ".join(f"{f} {n:.3g}" for f, n in zip(FEATURES, noise))])
+        "noise per scan: " + ", ".join(f"{f} {n:.3g}" for f, n in zip(cal["features"], noise))])
 
 
 def solve(R: np.ndarray, f: np.ndarray, target: np.ndarray, weight: np.ndarray, x: np.ndarray, lo: np.ndarray,
@@ -362,3 +364,59 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
             print(f"  {method}: {trial['scans']} scans, {out['stop']}")
             go_to(zero)
     return trials
+
+
+def strengths_to(target: dict) -> list[dict]:
+    """Change the strengths to `target` ({magnet: kG from the arm point}; magnets not given stay), in equal writes of at
+    most the session's step on every magnet. Returns the ledger entries."""
+    net = actuate.state()["net"].get("strength", {})
+    delta = {m: v - net.get(m, 0.0) for m, v in target.items() if abs(v - net.get(m, 0.0)) > 1e-9}
+    if not delta:
+        return []
+    step = actuate.state()["write"]["strength"]["step"]
+    n = int(np.ceil(max(abs(d) for d in delta.values()) / step - 1e-9))
+    return [actuate.move_strengths({m: d / n for m, d in delta.items()}) for _ in range(n)]
+
+
+def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_every: int = 4) -> dict:
+    """The four strengths' response (Ryan 12-14): a two-level design of +-`step` on all four at once (8 runs: four
+    magnets fit an 8-run design without aliasing two-magnet interactions onto them), base scans as calibrate(), at each
+    setting a slice scan and, if `read_lps` is given, one LPS reading (read_lps() -> {"spacing_um": ...,
+    "drive_sigma_z_um": ...}, which switches the TCAV for it); then back to the arm point's strengths. Fits the linear
+    features and the curvature against the strengths, and the LPS readings if taken. Needs a session armed with
+    strengths at the arm point. Returns and saves the test."""
+    net = actuate.state()["net"].get("strength", {})
+    if any(abs(v) > 1e-6 for v in net.values()):
+        raise RuntimeError("strength_test() starts at the arm point's strengths (net 0): strengths_to(zeros) first")
+    magnets = list(pvs.STRENGTHS)
+    D = design(8, len(magnets))
+    points = [("base", None)] * 2
+    for i, row in enumerate(D):
+        points.append(("design", row))
+        if (i + 1) % base_every == 0 and i + 1 < len(D):
+            points.append(("base", None))
+    points += [("base", None)] * 2
+    print(f"strength test: {len(points)} settings, +-{step} kG on {', '.join(magnets)}")
+    rows, t0 = [], time.time()
+    try:
+        for n, (kind, row) in enumerate(points, 1):
+            x = {m: 0.0 if row is None else float(row[j] * step) for j, m in enumerate(magnets)}
+            strengths_to(x)
+            m = measure()
+            lps = read_lps() if read_lps is not None else None
+            rows.append({"kind": kind, "t": time.time() - t0, "x": x, "lps": lps, **m})
+            print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}" + (f", spacing {lps['spacing_um']:.1f} um, drive "
+                                                                    f"sigma_z {lps['drive_sigma_z_um']:.1f} um"
+                                                                    if lps else ""))
+    finally:
+        strengths_to({m: 0.0 for m in magnets})      # restored however it ends (Ryan 12-14)
+    test = fit(rows, magnets, {m: 0.0 for m in magnets}, FEATURES + CURVATURE)
+    if read_lps is not None and all(r["lps"] for r in rows):
+        X = np.column_stack([np.ones(len(rows)), [[r["x"][m] for m in magnets] for r in rows]])
+        for key in ("spacing_um", "drive_sigma_z_um"):
+            y = np.array([r["lps"][key] for r in rows])
+            b, *_ = np.linalg.lstsq(X, y, rcond=None)
+            test[f"lps_{key}_per_kG"] = dict(zip(magnets, b[1:].tolist()))
+    test["step"], test["lps"] = step, [r["lps"] for r in rows]
+    test["path"] = str(session.save_record("slice", "strength_test", test))
+    return test

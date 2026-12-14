@@ -140,3 +140,32 @@ def test_return_test(sext, monkeypatch):
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     first_trials = [t for t in trials if t["block"] == 0]
     assert len(asked) >= 2 and len(asked) <= sum(t["scans"] for t in first_trials)
+
+
+@needs_daq
+def test_strength_test_restores_and_fits(sext):
+    """The strength test on the soft IOC's supplies (the stand-in magnet service): 8 design settings + base scans, the
+    fitted strength response equals the simulated one, LPS readings fitted, and the strengths restored at the end."""
+    actuate.arm("test", strengths=True, lps=False)
+    magnets = list(pvs.STRENGTHS)
+    S = RNG.normal(0, 0.05, (len(sextupoles.FEATURES) + len(sextupoles.CURVATURE), len(magnets)))
+
+    def beam():
+        net = actuate.state()["net"].get("strength", {})
+        k = np.array([net.get(m, 0.0) for m in magnets])
+        f = S @ k + RNG.normal(0, 0.2, len(S))
+        names = sextupoles.FEATURES + sextupoles.CURVATURE
+        features = {n: v for n, v in zip(names, f)}
+        features.update({n + h: v for n, v in zip(names, f) for h in ("_A", "_B")})
+        return {"features": features, "sdelta": {"wit": 0.002, "dri": 0.004}, "J": float(np.sum(f ** 2))}
+
+    def lps():
+        net = actuate.state()["net"].get("strength", {})
+        return {"spacing_um": 150 + 0.02 * net.get("S2EL", 0.0), "drive_sigma_z_um": 40.0}
+
+    start = {m: machine.get(pvs.STRENGTHS[m][0]) for m in magnets}
+    test = sextupoles.strength_test(beam, lps, step=150.0)
+    assert np.abs(np.array(test["R"]) - S).max() < 0.02
+    assert test["lps_spacing_um_per_kG"]["S2EL"] == pytest.approx(0.02, abs=1e-6)
+    for m in magnets:
+        assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
