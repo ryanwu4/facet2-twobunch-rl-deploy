@@ -121,3 +121,22 @@ def test_declined_move_stops_without_writing(sext, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt: "n")
     out = sextupoles.correct(beam, R, NOISE)
     assert out["stop"] == "declined" and actuate.state()["net"].get("mover", {}) == {}
+
+
+@needs_daq
+def test_return_test(sext, monkeypatch):
+    """Two blocks, two methods (the true response and a 25 % wrong one): every trial detunes, corrects back and
+    returns to the arm point; the first trial of each method is approved, the rest unattended."""
+    actuate.arm("test", movers=True, lps=False)
+    beam = Beam(RNG.normal(0, 30, len(sextupoles.FEATURES)), actuate.mover_setpoints())
+    R = true_axes()
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "y")
+    trials = sextupoles.return_test(beam, {"measured": R, "model": R * (1 + RNG.normal(0, 0.25, R.shape))}, NOISE,
+                                    blocks=2, seed=4)
+    assert len(trials) == 4 and {t["method"] for t in trials} == {"measured", "model"}
+    assert all(t["within"] or t["stop"].startswith("the noise floor") for t in trials), [t["stop"] for t in trials]
+    assert trials[0]["detune"] == trials[1]["detune"] and trials[2]["detune"] == trials[3]["detune"]
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
+    first_trials = [t for t in trials if t["block"] == 0]
+    assert len(asked) >= 2 and len(asked) <= sum(t["scans"] for t in first_trials)
