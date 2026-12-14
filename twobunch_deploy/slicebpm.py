@@ -137,10 +137,11 @@ def analyze(columns: dict, jaw_log: list, q0d_kG: float, z_target) -> dict:
 
 
 def _pulses(shots: dict):
-    """The kept shots with finite energy, charge and slice coordinates (his dropna): E, q, V (n, 4)."""
+    """The kept shots with finite energy, charge and slice coordinates (his dropna): E, q, V (n, 4) and their index
+    among all shots."""
     V = np.column_stack([shots[u] for u in PLANES])
     ok = shots["kept"] & np.isfinite(shots["energy"]) & np.isfinite(shots["charge"]) & np.all(np.isfinite(V), axis=1)
-    return shots["energy"][ok], shots["charge"][ok], V[ok]
+    return shots["energy"][ok], shots["charge"][ok], V[ok], np.flatnonzero(ok)
 
 
 def energy_order(energy):
@@ -310,10 +311,10 @@ def objective(shots: dict) -> dict:
 
     Returns J, log10 J (floored at FLOOR), parts (4 x 4: witness, drive, offset, hook by plane x, x', y, y'),
     offset (drive - witness charge-weighted mean, um / urad), n_pulses, boundary and dip depth, and for the figure
-    the pulses it used: their index among the kept shots after the hard filter ("used"), and the witness and drive
-    masks over those.
+    the pulses it used, after the hard filter ("used": their index among all shots), and the witness and drive masks
+    over those.
     """
-    E, q, V = _pulses(shots)
+    E, q, V, index = _pulses(shots)
     r = energy_order(E)
     keep = hard_filter(r, V)
     q, V, r, E = q[keep], V[keep], r[keep], E[keep]
@@ -345,7 +346,7 @@ def objective(shots: dict) -> dict:
             parts[3, j] = 0.5 * HOOK_BETA * HOOK_WEIGHT * HA * HB
     J = float(parts.sum())
     return {"J": J, "log10": float(np.log10(max(J, FLOOR))), "parts": parts, "offset": offset, "n_pulses": len(r),
-            "boundary": b, "dip_depth": depth, "used": np.flatnonzero(keep), "witness": wit, "drive": dri}
+            "boundary": b, "dip_depth": depth, "used": index[keep], "witness": wit, "drive": dri}
 
 
 def _poly(d, v):
@@ -371,7 +372,7 @@ def features(shots: dict) -> dict:
     for angles, per unit delta) the first-order slice dispersion, a2 (m, or rad) the second order; off_u, drive -
     witness charge-weighted mean (um, urad). Each also on the even (A) and odd (B) pulses in energy order, so a sweep
     carries its own noise: sigma ~ |A - B| / 2. Raises ValueError if a bunch has fewer than MIN_PULSES pulses."""
-    E, q, V = _pulses(shots)
+    E, q, V, _ = _pulses(shots)
     r = energy_order(E)
     keep = hard_filter(r, V)
     E, q, V, r = E[keep], q[keep], V[keep], r[keep]
