@@ -3,7 +3,10 @@ strings advise's and actuate's calls together: the same steps, goals, episodes, 
 
   block(...)   return trials: a goal where the beam is, then for each controller in shuffled order: the same detune,
                32 closed-loop proposals, undo_all() back to the goal's setpoints (armed at the default budget)
-  hold(...)    one controller holding a goal for 30 min (armed at the trained maximum budget, 3 / 4 deg)
+  slew(...)    slew trials (12-17): goal A where the beam is and goal B at a detune, then for each controller in
+               shuffled order: from A, the schedule A, B, A, B (16 proposals each; the goal changes mid-episode, as
+               training's did), undo_all() back to A
+  hold(...)    one controller holding a goal for 30 min
   watch(...)   the same, disarmed, for the stretches with ops' bunch-length feedbacks on (shadow proposals, nothing
                written)
 
@@ -32,6 +35,9 @@ DETUNE = {"L1": (0.25, 0.5), "L2": (0.375, 0.75)}   # deg: each block's size, dr
                                                     # controls scaled together; up to half the default budget, as
                                                     # training assumed), each control's sign at random (Ryan 12-01)
 PROPOSALS = 32                                      # per return trial, as in the deploy simulation (11-28)
+SLEW_DETUNE = {"L1": 0.65, "L2": 0.975}             # deg: goal B's detune from the arm point, the two controls of
+                                                    # opposite signs, which is drawn (Ryan 12-14; ~75-80 um of spacing)
+SLEW_PROPOSALS = 16                                 # per goal of a slew trial's schedule A, B, A, B (Ryan 12-14)
 HOLD_MINUTES = 30
 RETRIES = 20                                        # holds in a row before a block stops (about 10 min at 10 Hz)
 BUDGET_USED = "the budget used up on both controls"  # run()'s stop when every proposal is clipped to 0: a trial result
@@ -60,10 +66,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
     done = []
     for controller in order:
         with _safe():
-            for kind, move in (("L1", actuate.move_l1), ("L2", actuate.move_l2)):
-                n = int(np.ceil(abs(detune[kind]) / actuate.state()["write"][kind]["step"] - 1e-9))
-                for _ in range(n):
-                    move(detune[kind] / n)
+            _detune(detune)
             _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
             advise.use_goal(goal, controller)
             log = str(advise._episode["log"])
@@ -76,15 +79,53 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
     return done
 
 
+def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), seconds: float = 15,
+         cut_polarity: str = "+", controllers=CONTROLLERS, seed: int | None = None) -> list[dict]:
+    """One block of slew trials (Ryan 12-14). Needs an armed session at its arm point (net 0). Records goal A where
+    the beam is; detunes by SLEW_DETUNE (L1 and L2 of opposite signs, which way drawn), records goal B there and undoes;
+    then for each of `controllers` in shuffled order: a valid step at A, use_goal(A, controller), run() through the
+    schedule A, B, A, B (SLEW_PROPOSALS each), end_episode(), undo_all(). Returns the trials' plan-log lines."""
+    state = actuate.state()
+    if not state["armed"] or any(abs(n) > 1e-6 for n in state["net"].values()):
+        raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
+    advise.end_episode()                                # the detune for goal B is a manual move
+    rng = np.random.default_rng(seed)
+    sign = float(rng.choice([-1, 1]))
+    detune = {"L1": sign * SLEW_DETUNE["L1"], "L2": -sign * SLEW_DETUNE["L2"]}
+    order = [str(c) for c in rng.permutation(list(controllers))]
+    block_id = datetime.datetime.now().isoformat(timespec="seconds")
+    a, b = goals
+    schedule = [(a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS), (a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS)]
+    _record_goal(background, streak_um_per_deg, a, seconds, cut_polarity)
+    with _safe():
+        _detune(detune)
+        _record_goal(background, streak_um_per_deg, b, seconds, cut_polarity)
+        actuate.undo_all()
+    print(f"slews between goals {a} and {b} (B at L1 {detune['L1']:+.3f}, L2 {detune['L2']:+.3f} deg); order {order}")
+    done = []
+    for controller in order:
+        with _safe():
+            _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
+            advise.use_goal(a, controller)
+            log = str(advise._episode["log"])
+            stop = advise.run(background, streak_um_per_deg, schedule=schedule, seconds=seconds,
+                              cut_polarity=cut_polarity, retries=RETRIES)
+            done.append(_trial("slew", a, controller, log, stop, goals=[a, b], detune=detune, schedule=schedule,
+                               order=order, block=block_id))
+            advise.end_episode()
+            _check(stop, ("the end of the schedule", BUDGET_USED))
+            actuate.undo_all()
+    return done
+
+
 def hold(background, streak_um_per_deg: float, goal: str = "A", controller: str = "mbrl",
          minutes: float = HOLD_MINUTES, seconds: float = 15, cut_polarity: str = "+") -> dict:
     """`controller` holding goal `goal` for `minutes`: a step, use_goal(goal, controller), run() for that long, then
-    end_episode(). Needs an armed session, at the trained maximum budget ({"L1": 3.0, "L2": 4.0}). ES's dither doesn't
+    end_episode(). Needs an armed session (the default budget is the trained maximum, 3 / 4 deg). ES's dither doesn't
     decay in a hold (decay_rate 1). Nothing is undone at its end: holds follow one another from where the last left
     the beam, and undo_all() or keep is the crew's call at the end. Returns its plan-log line."""
     if not actuate.state()["armed"]:
-        raise RuntimeError('hold() needs an armed session: actuate.arm(name, budget={"L1": 3.0, "L2": 4.0}); '
-                           "watch() is the one that runs disarmed")
+        raise RuntimeError("hold() needs an armed session: actuate.arm(name); watch() is the one that runs disarmed")
     return _hold("hold", background, streak_um_per_deg, goal, controller, minutes, seconds, cut_polarity)
 
 
@@ -144,6 +185,14 @@ class _safe:
         raise RuntimeError(f"plan stopped: {err}. {undone}. Check the beam and the last step's figure before going "
                            "on; after a failed write, the ledger's last lines show what moved (docs/shift_crew.md)") \
             from err
+
+
+def _detune(detune: dict) -> None:
+    """Move L1 and L2 by `detune` (deg), each in equal writes of at most the session's step."""
+    for kind, move in (("L1", actuate.move_l1), ("L2", actuate.move_l2)):
+        n = int(np.ceil(abs(detune[kind]) / actuate.state()["write"][kind]["step"] - 1e-9))
+        for _ in range(n):
+            move(detune[kind] / n)
 
 
 def _record_goal(background, streak_um_per_deg, goal, seconds, cut_polarity) -> None:
