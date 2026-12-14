@@ -337,7 +337,7 @@ SLICE_BPMS = {f"BPMS:LI20:{bpm}:{q}": f"BPM {bpm} {what}" for bpm in (3156, 3218
 SLICE_SHOTS = {
     "TORO:IN10:591:TMIT": "injector toroid, electrons (verify)",
     "TORO:LI20:2040:TMIT": "sector 20 toroid, electrons (verify)",
-    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (verify)",
+    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (verify: its TMIT and TMITBR didn't answer 12-14)",
     "PATT:SYS1:1:PULSEID": "pulse ID (verify)",
     "PATT:SYS1:1:SEC": "time stamp, seconds past the EPICS epoch (verify)",
     "PATT:SYS1:1:NSEC": "time stamp, nanoseconds (verify)",
@@ -357,8 +357,8 @@ Q0D_BDES = "LI20:LGPS:3141:BDES"
 # and correctors, the LI19 quads, the sextupoles' BACTs), L1's and L2's setpoints (SLICE_SETPOINTS), and these.
 SLICE_SLOW = {
     Q0D_BDES: "Q0D supply setpoint, kG",
-    **{SEXTUPOLE_BDES[name]: f"sextupole {name} supply setpoint (verify)" for name in SEXTUPOLES},
-    "BPMS:LI20:2147:TMIT57": "BPM 2147 charge, Sergei Kladov's loss signal (verify)",
+    **{SEXTUPOLE_BDES[name]: f"sextupole {name} supply setpoint" for name in SEXTUPOLES},     # answered 12-14
+    "BPMS:LI20:2147:TMIT57": "BPM 2147 charge, Sergei Kladov's loss signal",                  # answered 12-14
 }
 SLICE_SETPOINTS = [*L1_SETPOINTS, *(n for n in L2 if n.endswith("PDES"))]
 # To read once before each scan when their names are confirmed (sextupole_pv_check.py): the BC20 quads, Q6E, the BC20
