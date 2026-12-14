@@ -182,6 +182,8 @@ SLOW = {
     "WPLT:HT10:100:WPB_ANGLE": "laser heater waveplate B, deg",
     "WPLT:HT10:950:VHC_ANGLE": "laser heater VHC waveplate, deg",
     "LHDL:HT10:310:LHDL_MOTR": "laser heater delay line, mm",
+    "PSDL:LT10:250:TACT": "UV laser pulse-stacker delay (drive to witness), readback, ps",     # answered 12-14
+    "PSDL:LT10:250:TDES": "UV laser pulse-stacker delay, setpoint, ps",                        # (124.5 ps)
     "WATR:IN10:1:RFG_CHW_TMP": "RF gun chilled water out, deg F",
     "WATR:IN10:1:RFG_HX_TMP": "RF gun heat exchanger out, deg F",
     "WATR:IN10:1:RFG_SUP_TMP": "RF gun water supply, deg F",
