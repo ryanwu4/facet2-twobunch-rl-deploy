@@ -41,6 +41,7 @@ SLEW_PROPOSALS = 16                                 # per goal of a slew trial's
 HOLD_MINUTES = 30
 RETRIES = 20                                        # holds in a row before a block stops (about 10 min at 10 Hz)
 BUDGET_USED = "the budget used up on both controls"  # run()'s stop when every proposal is clipped to 0: a trial result
+LPS = ("L1", "L2")      # the kinds a trial's undo reverses: a session armed with the sextupoles too keeps their moves
 
 _log_path = None
 
@@ -53,7 +54,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
     the session's step), takes a step, use_goal(goal, controller), run() for PROPOSALS proposals, end_episode(),
     undo_all(). Returns the trials' plan-log lines."""
     state = actuate.state()
-    if not state["armed"] or any(abs(n) > 1e-6 for n in state["net"].values()):
+    if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("block() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
     advise.end_episode()                                # the detunes are manual moves
     rng = np.random.default_rng(seed)
@@ -75,7 +76,7 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
             done.append(_trial("return", goal, controller, log, stop, detune=detune, order=order, block=block_id))
             advise.end_episode()
             _check(stop, ("the end of the schedule", BUDGET_USED))
-            actuate.undo_all()
+            actuate.undo_all(kinds=LPS)
     return done
 
 
@@ -86,7 +87,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     then for each of `controllers` in shuffled order: a valid step at A, use_goal(A, controller), run() through the
     schedule A, B, A, B (SLEW_PROPOSALS each), end_episode(), undo_all(). Returns the trials' plan-log lines."""
     state = actuate.state()
-    if not state["armed"] or any(abs(n) > 1e-6 for n in state["net"].values()):
+    if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
     advise.end_episode()                                # the detune for goal B is a manual move
     rng = np.random.default_rng(seed)
@@ -100,7 +101,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     with _safe():
         _detune(detune)
         _record_goal(background, streak_um_per_deg, b, seconds, cut_polarity)
-        actuate.undo_all()
+        actuate.undo_all(kinds=LPS)
     print(f"slews between goals {a} and {b} (B at L1 {detune['L1']:+.3f}, L2 {detune['L2']:+.3f} deg); order {order}")
     done = []
     for controller in order:
@@ -114,7 +115,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
                                order=order, block=block_id))
             advise.end_episode()
             _check(stop, ("the end of the schedule", BUDGET_USED))
-            actuate.undo_all()
+            actuate.undo_all(kinds=LPS)
     return done
 
 
@@ -180,7 +181,7 @@ class _safe:
         advise.end_episode()
         undone = "nothing (not armed: a failed write disarmed it, or a watch)"
         if actuate.state()["armed"]:
-            undone = f"{len(actuate.undo_all())} writes undone, back to the arm point; disarmed"
+            undone = f"{len(actuate.undo_all(kinds=LPS))} L1 / L2 writes undone, back to the arm point; disarmed"
             actuate.disarm()
         raise RuntimeError(f"plan stopped: {err}. {undone}. Check the beam and the last step's figure before going "
                            "on; after a failed write, the ledger's last lines show what moved (docs/shift_crew.md)") \

@@ -74,6 +74,26 @@ def test_slew(armed, monkeypatch):     # noqa: F811
 
 
 @needs_daq
+def test_slew_with_the_sextupoles_armed_too(fresh, monkeypatch):     # noqa: F811
+    """One kernel, one arm for everything (Ryan 12-14): a mover moved before the slews stays where it is (the trials
+    undo L1 and L2 only), and the monitor's status line reads the mixed ledger."""
+    from test_actuate import BUDGET
+    from twobunch_deploy import monitor
+    monkeypatch.setattr(actuate, "MOVER_SETTLE_S", 0.0)
+    monkeypatch.setattr(plan, "SLEW_PROPOSALS", 1)
+    actuate.arm("test", budget=BUDGET, movers=True, strengths=True)
+    actuate.move_movers({"S2EL_y": 0.1})
+    n = len(plan.CONTROLLERS)
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(6 + n * (1 + 4 * plan.SLEW_PROPOSALS))])
+    plan.slew(None, 1100.0, seed=5)
+    net = actuate.state()["net"]
+    assert abs(net["L1"]) < 1e-6 and abs(net["L2"]) < 1e-6 and net["mover"] == {"S2EL_y": pytest.approx(0.1)}
+    assert "mover +0.10/1" in monitor.status()
+    actuate.undo_all()
+    assert abs(actuate.state()["net"]["mover"]["S2EL_y"]) < 1e-9
+
+
+@needs_daq
 def test_block_stop_undoes_and_disarms(armed, monkeypatch):     # noqa: F811
     """Three unreadable steps in a trial (the beam alert): the plan undoes the session's writes, disarms and raises."""
     start, _, _ = armed
