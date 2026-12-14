@@ -547,7 +547,7 @@ def _limits() -> tuple[bool, np.ndarray, np.ndarray, list | None]:
     """Armed or not, and per control the net move, the budget and the step setting (None when 1 for both). Unarmed:
     nothing written, pvs.WRITE's budget, setting 1."""
     st = actuate.state()
-    if not st["armed"]:
+    if not st["armed"] or not all(k in st["write"] for k in pvs.WRITE):     # unarmed, or armed for sextupoles only
         return False, np.zeros(2), np.array([pvs.WRITE[k]["budget"] for k in pvs.WRITE]), None
     scale = [st["step_scale"][k] for k in pvs.WRITE]
     return (True, np.array([st["net"][k] for k in pvs.WRITE]), np.array([st["write"][k]["budget"] for k in pvs.WRITE]),

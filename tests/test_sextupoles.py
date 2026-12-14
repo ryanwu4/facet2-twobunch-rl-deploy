@@ -8,7 +8,7 @@ import pytest
 
 from conftest import needs_daq
 from test_actuate_sextupoles import sext  # noqa: F401 (fixture)
-from twobunch_deploy import actuate, machine, pvs, sextupoles
+from twobunch_deploy import actuate, machine, pvs, session, sextupoles
 
 RNG = np.random.default_rng(12)
 # The true response, features x movers per mm: slopes ~5-40 mm or mrad and offsets ~50-400 um or urad per mm, as
@@ -212,3 +212,33 @@ def test_coupling_pairs(sext, monkeypatch):
         for n, v in preq.items():
             import epics
             epics.caput(n, v, wait=True)
+
+
+@needs_daq
+def test_calibration_resumes_after_a_hold(sext):
+    """A scan that raises mid-calibration: the movers go back to the start, and calibrate(resume=...) continues with
+    the next scan, keeping the earlier ones; the result is the same response."""
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    beam = Beam(np.zeros(len(sextupoles.FEATURES)), start)
+    calls = {"n": 0}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] == 7:
+            raise RuntimeError("scan held")
+        return beam()
+
+    with pytest.raises(RuntimeError, match="scan held"):
+        sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
+    progress = sorted((session.DATA / session.SHIFT / "slice").glob("calibration_progress_*.json"))[-1]
+    cal = sextupoles.calibrate(flaky, resume=str(progress))
+    assert len(cal["scans"]) == 2 + 8 + 1 + 2
+    assert np.abs(np.array(cal["R"]) - true_axes()).max() < 4 * np.array(cal["se"]).max() + 1e-9
+
+
+def test_strength_design_is_free_of_two_magnet_aliasing():
+    D = sextupoles.design(8, 4)
+    inter = np.array([D[:, i] * D[:, j] for i in range(4) for j in range(i + 1, 4)]).T
+    assert np.all(D.T @ D == 8 * np.eye(4)) and np.all(D.T @ inter == 0)
