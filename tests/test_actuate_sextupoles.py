@@ -131,7 +131,7 @@ def test_strengths(sext):
     entry = actuate.move_strengths({"S2EL": 100.0})
     assert entry["state"] == "done" and entry["arrived"]
     assert abs(machine.get(bdes) - (sext[bdes] + 100.0)) < 1e-3
-    assert abs(machine.get(bact) - (sext[bdes] + 100.0)) <= actuate.STRENGTH_TOL
+    assert machine.get(bact) - sext[bact] == pytest.approx(100.0 - 0.3, abs=1e-3)    # BACT follows the change
     with pytest.raises(ValueError, match="more than one step"):
         actuate.move_strengths({"S1EL": 151.0})
     actuate.move_strengths({"S2EL": 150.0})

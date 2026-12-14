@@ -40,7 +40,8 @@ magnets = magnet_values()
 phases = {**{name: ChannelDouble(value=0.0) for name in PER_SHOT},
           **{name: ChannelDouble(value=value) for name, value in
              {**constant_values(), **DRIFT_STAND_IN, **BEAM_STAND_IN, **SLOW_STAND_IN, **magnets}.items()},
-          **{bdes: ChannelDouble(value=magnets[bact]) for bdes, bact, _ in pvs.STRENGTHS.values()}}
+          **{bdes: ChannelDouble(value=magnets[bact] + (4.5 if magnet == "S2ER" else 0.0))     # S2ER: BACT reads
+             for magnet, (bdes, bact, _) in pvs.STRENGTHS.items()}}                            # 4.5 kG off (12-14)
 
 T = screen.TRAINED
 sensor = np.full((last - first, 964, 1292), 31, "int16")                  # 31: the live dark level
