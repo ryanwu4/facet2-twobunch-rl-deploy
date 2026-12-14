@@ -420,3 +420,60 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
     test["step"], test["lps"] = step, [r["lps"] for r in rows]
     test["path"] = str(session.save_record("slice", "strength_test", test))
     return test
+
+
+def write_test(axis: str = "S2EL_y", size: float = 0.15) -> list[dict]:
+    """The first writes of a session, asked y/N: `axis` by +`size` mm, then back. Each write waits for the pots, so a
+    sextupole GUI that isn't in SERVER mode shows here (NotArrived), before any scan depends on it: `size` must be more
+    than actuate.MOVER_TOL (0.1 mm), or a mover that doesn't move would still read as arrived."""
+    if size <= actuate.MOVER_TOL:
+        raise ValueError(f"a write test of {size} mm can't tell a mover that doesn't move (tolerance "
+                         f"{actuate.MOVER_TOL} mm)")
+    if input(f"write test: {axis} {size:+.3f} mm and back. Apply? y/N ").strip().lower() != "y":
+        raise RuntimeError("write test declined")
+    here = where()[axis]
+    out = go_to({axis: here + size}) + go_to({axis: here})
+    print(f"write test passed: {axis} moved {size:+.3f} mm and back, the pots followed")
+    return out
+
+
+def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0) -> dict:
+    """The two coupling measurements (Ryan 12-14), each 0, +h, 0, -h with a slice scan and an LPS reading at every
+    point: both S2 x movers together by `h_mm` (BC20's R56; the only writes that move them the same way), and L1 by
+    `l1_deg` (needs the session armed with L1 too). Back to the start after each. Returns and saves the readings."""
+    out = {}
+    pairs = [("S2_common_x", h_mm), ("L1", l1_deg)]
+    for name, h in pairs:
+        rows = []
+        for level in (0.0, h, 0.0, -h, None):          # None: back to the start, no reading
+            target = 0.0 if level is None else level
+            if name == "S2_common_x":
+                net = actuate.state()["net"].get("mover", {})
+                delta = {m: target - net.get(m, 0.0) for m in pvs.S2_COMMON}
+                if any(abs(d) > 1e-9 for d in delta.values()):
+                    n = int(np.ceil(max(abs(d) for d in delta.values()) / actuate.state()["write"]["mover"]["step"]
+                                    - 1e-9))
+                    for _ in range(n):
+                        actuate.move_movers({m: d / n for m, d in delta.items()}, common=True)
+            else:
+                delta = target - actuate.state()["net"].get("L1", 0.0)
+                n = int(np.ceil(abs(delta) / actuate.state()["write"]["L1"]["step"] - 1e-9))
+                for _ in range(n):
+                    actuate.move_l1(delta / n)
+            if level is None:
+                break
+            m = measure()
+            lps = read_lps()
+            rows.append({"level": level, "features": m["features"], "J": m["J"], "path": m.get("path"), "lps": lps})
+            print(f"  {name} {level:+g}: J {m['J']:.0f}, spacing {lps['spacing_um']:.1f} um, drive sigma_z "
+                  f"{lps['drive_sigma_z_um']:.1f} um")
+        plus, minus = rows[1], rows[3]
+        zero = {k: (rows[0]["lps"][k] + rows[2]["lps"][k]) / 2 for k in ("spacing_um", "drive_sigma_z_um")}
+        out[name] = {"h": h, "rows": rows,
+                     "lps_per_unit": {k: (plus["lps"][k] - minus["lps"][k]) / (2 * h) for k in zero},
+                     "features_per_unit": {f: (plus["features"][f] - minus["features"][f]) / (2 * h)
+                                           for f in FEATURES + CURVATURE if f in plus["features"]}}
+        print(f"{name}: spacing {out[name]['lps_per_unit']['spacing_um']:+.1f} um and drive sigma_z "
+              f"{out[name]['lps_per_unit']['drive_sigma_z_um']:+.1f} um per {'mm' if name != 'L1' else 'deg'}")
+    out["path"] = str(session.save_record("slice", "coupling_pairs", out))
+    return out
