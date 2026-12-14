@@ -487,8 +487,16 @@ def status() -> str:
         if ledger.exists():
             lines = _jsonl(ledger)
             write = lines[0].get("write", {}) if lines else {}
-            net = {k: sum(e["delta"] for e in lines[1:] if e.get("kind") == k and e.get("state") == "done")
-                   for k in write}
+            done = [e for e in lines[1:] if e.get("state") == "done"]
+            net = {k: sum(e["delta"] for e in done if e.get("kind") == k) for k in write if k in ("L1", "L2")}
+            for k in write:                     # sextupoles (12-17): the largest net change of any axis or magnet
+                if k not in net:
+                    per = {}
+                    for e in done:
+                        if e.get("kind") == k:
+                            for axis, d in e["delta"].items():
+                                per[axis] = per.get(axis, 0.0) + d
+                    net[k] = max(per.values(), key=abs, default=0.0)
             parts.append("net " + ", ".join(f"{k} {net[k]:+.2f}/{write[k]['budget']:g}" for k in write))
     else:
         parts.append("not armed")
