@@ -117,7 +117,7 @@ def test_geometry_test(replay, tmp_path, monkeypatch, mode):
     assert summary["differs"] == ([] if mode == "roi" else ["MinX_RBV", "MinY_RBV", "SizeX_RBV", "SizeY_RBV"])
     assert summary["frames"] == 30 and summary["trained_shape"] == [300, 450]
 
-    [record] = tmp_path.glob("*_S2/geometry_test_*.json")
+    [record] = tmp_path.glob("*/tests/geometry_test_*.json")
     assert json.loads(record.read_text()) == summary
     saved = np.load(record.with_suffix(".npz"))
     assert saved["pulse_id"].tolist() == frame_ids

@@ -38,7 +38,7 @@ needs_v7 = pytest.mark.skipif(not ((YIHENG / "image.py").exists() and V7.exists(
 
 @pytest.fixture(autouse=True)
 def episodes_apart(monkeypatch):
-    """Each use_goal() 2 ms after the last. Episode logs are named to the millisecond (episode_<HHMMSS_mmm>.jsonl);
+    """Each use_goal() 2 ms after the last. Episode logs are named to the millisecond (episode_<YYYYMMDD_HHMMSS>_<ms>.jsonl);
     at the machine episodes start a step (15 s or more) apart, but with instant stand-in readings two can start in the
     same millisecond, and the second then logs into the first's file (main's CI, 12-03)."""
     import time

@@ -1,6 +1,7 @@
 """The monitor notebook's views (monitor.ipynb, Ryan 12-02). Read-only: everything comes from the records directory
 (session.DATA), so a second kernel can draw it while the console's kernel runs a trial. It never arms and writes
-nothing to the machine; it saves only its own figures and table, under <day>_V2/plots/.
+nothing to the machine; it saves only its own figures and table, in the plots/ folder of each trial's shift. It reads
+the shift folders and the day folders of the records from before 12-06 (session.py).
 
   live()             every 30 s: the status line, the newest step's figure and the convergence of the last
                      WINDOW_HOURS; saves each finished trial's figures and the table
@@ -60,17 +61,9 @@ def _since(since) -> datetime.datetime:
     return datetime.datetime.fromisoformat(since)
 
 
-def _folders(kind: str, since: datetime.datetime) -> list[Path]:
-    """The day folders of `kind` (V2, S5) on or after `since`'s day, oldest first."""
-    out = []
-    for folder in sorted(session.DATA.glob(f"*_{kind}")):
-        try:
-            day = datetime.date.fromisoformat(folder.name.split("_")[0])
-        except ValueError:
-            continue
-        if day >= since.date():
-            out.append(folder)
-    return out
+def _plan_logs() -> list[Path]:
+    """Every plan log: the shifts' (<shift>/logs/) and the day folders' before 12-06 (<day>_V2/)."""
+    return [*session.DATA.glob("*/logs/plan_*.jsonl"), *session.DATA.glob("*_V2/plan_*.jsonl")]
 
 
 def _jsonl(path: Path) -> list[dict]:
@@ -84,15 +77,9 @@ def _jsonl(path: Path) -> list[dict]:
     return out
 
 
-def _local(path: str) -> Path:
-    """A recorded path, or the same file under DATA (records copied back from the host keep <day>/<file>)."""
-    p = Path(path)
-    return p if p.exists() else session.DATA.joinpath(*p.parts[-2:])
-
-
 def _step(path: str) -> dict | None:
     """A step record (cached), or None if it isn't there or is still being written."""
-    p = _local(path)
+    p = session.local(path)
     if p not in _steps:
         try:
             _steps[p] = json.loads(p.read_text())
@@ -150,20 +137,18 @@ def trials(since=None, kinds=None, controller=None, goal=None) -> list[dict]:
     a run started and not stopped). Filters: `kinds` ("return", "hold", "watch"), `controller`, `goal`."""
     start = _since(since)
     out, logged = [], set()
-    # every day's plan logs: a kernel keeps its first day's, so a trial after midnight is in the day before's (12-04)
-    for folder in _folders("V2", _since("all")):
-        for plan in sorted(folder.glob("plan_*.jsonl")):
-            for line in _jsonl(plan):
-                t = datetime.datetime.fromisoformat(line["time"])
-                log = _local(line["episode_log"])
-                logged.add(log.name)
-                if t < start or not log.exists():
-                    continue
-                out.append({"kind": line["trial"], "time": t, "block": line.get("block"), "detune": line.get("detune"),
-                            "order": line.get("order"), "stop": line["stop"], "minutes": line.get("minutes"),
-                            "episode_log": str(log),
-                            "running": False, **_episode(log), "controller": line["controller"],
-                            "goal": line["goal"]})
+    for plan in _plan_logs():                   # all of them: before 12-06 a kernel kept its first day's plan log
+        for line in _jsonl(plan):
+            t = datetime.datetime.fromisoformat(line["time"])
+            log = session.local(line["episode_log"])
+            logged.add(log.name)
+            if t < start or not log.exists():
+                continue
+            out.append({"kind": line["trial"], "time": t, "block": line.get("block"), "detune": line.get("detune"),
+                        "order": line.get("order"), "stop": line["stop"], "minutes": line.get("minutes"),
+                        "episode_log": str(log),
+                        "running": False, **_episode(log), "controller": line["controller"],
+                        "goal": line["goal"]})
     out.sort(key=lambda t: t["time"])
     running = _running(start, logged)
     if running is not None:
@@ -173,14 +158,14 @@ def trials(since=None, kinds=None, controller=None, goal=None) -> list[dict]:
 
 
 def _running(start: datetime.datetime, logged: set) -> dict | None:
-    """The newest episode log not in any plan log whose last run started and hasn't stopped: the trial running now."""
-    folders = _folders("V2", start)
-    logs = sorted(folders[-1].glob("episode_*.jsonl")) if folders else []
+    """The newest episode log, if it began after `start`, is in no plan log, and its last run started and hasn't
+    stopped: the trial running now (in a shift folder: the code that wrote day folders no longer runs)."""
+    logs = sorted(session.DATA.glob("*/logs/episode_*.jsonl"), key=lambda p: p.name)   # names sort by date and time
     for log in reversed(logs):
         if log.name in logged:
             return None
         e = _episode(log)
-        if not e["runs"] or e["runs"][-1].get("run") != "started":
+        if not e["runs"] or e["runs"][-1].get("run") != "started" or (e["start"] and e["start"] < start):
             return None
         run = e["runs"][-1]
         kind = "return" if run.get("schedule") else ("hold" if run.get("armed") else "watch")
@@ -396,14 +381,20 @@ def hold_series(trial: dict):
 
 
 def _step_files(since: datetime.datetime) -> list[tuple[datetime.datetime, Path]]:
+    """The step records saved at or after `since`, oldest first, with their times from their names: the shifts'
+    (<shift>/steps/step_<YYYYMMDD>_<HHMMSS>.json) and the day folders' before 12-06 (<day>_S5/step_<HHMMSS>.json)."""
     out = []
-    for folder in _folders("S5", since):
-        day = datetime.date.fromisoformat(folder.name.split("_")[0])
-        for f in sorted(folder.glob("step_*.json")):
-            t = datetime.datetime.combine(day, datetime.datetime.strptime(f.stem.split("_")[1], "%H%M%S").time())
-            if t >= since:
-                out.append((t, f))
-    return out
+    for f in session.DATA.glob("*/steps/step_*.json"):
+        out.append((datetime.datetime.strptime(f.stem.removeprefix("step_"), "%Y%m%d_%H%M%S"), f))
+    for folder in session.DATA.glob("*_S5"):
+        try:
+            day = datetime.date.fromisoformat(folder.name.split("_")[0])
+        except ValueError:
+            continue
+        for f in folder.glob("step_*.json"):
+            t = datetime.datetime.strptime(f.stem.removeprefix("step_"), "%H%M%S").time()
+            out.append((datetime.datetime.combine(day, t), f))
+    return sorted(t for t in out if t[0] >= since)
 
 
 def health(since=None, hours: float | None = None):
@@ -492,7 +483,7 @@ def status() -> str:
         held = None
     if held:
         parts.append(f"armed by {held['name']} since {held['time'][11:16]}")
-        ledger = _local(held["ledger"])
+        ledger = session.local(held["ledger"])
         if ledger.exists():
             lines = _jsonl(ledger)
             write = lines[0].get("write", {}) if lines else {}
@@ -532,7 +523,8 @@ def status() -> str:
 
 def save_finished(since=None) -> list[Path]:
     """Saves each finished trial's figures (its convergence; a hold's or watch's series), each finished block's
-    comparison and the table (trials.csv) under <day>_V2/plots/, unless saved already. Returns the files written."""
+    comparison and the table (trials.csv) in the plots/ folder of the trial's shift, unless saved already. Returns the
+    files written."""
     import matplotlib.pyplot as plt
 
     written = []
@@ -540,9 +532,8 @@ def save_finished(since=None) -> list[Path]:
     for t in trial_list:
         if t["running"] or not t["proposals"]:
             continue
-        folder = Path(t["episode_log"]).parent / "plots"
-        folder.mkdir(exist_ok=True)
-        stem = f"{t['time']:%H%M%S}_{t['kind']}_{t['controller']}"
+        folder = _plots(t["episode_log"])
+        stem = f"{t['time']:%Y%m%d_%H%M%S}_{t['kind']}_{t['controller']}"
         for name, draw in ((f"{stem}.png", lambda: convergence([t])),
                            *(((f"{stem}_series.png", lambda: hold_series(t)),) if t["kind"] != "return" else ())):
             if not (folder / name).exists():
@@ -554,17 +545,25 @@ def save_finished(since=None) -> list[Path]:
         trial = next(iter(group.values()))
         if not trial.get("block") or not trial.get("order") or len(group) < len(trial["order"]):
             continue                    # a block still running, or one from before blocks had ids
-        name = Path(trial["episode_log"]).parent / "plots" / f"block_{trial['block'].replace(':', '')}.png"
+        name = _plots(trial["episode_log"]) / f"block_{trial['block'].replace(':', '')}.png"
         if not name.exists():
             fig = blocks(list(group.values()))
             fig.savefig(name, dpi=110)
             plt.close(fig)
             written.append(name)
     if trial_list:
-        folder = Path(trial_list[-1]["episode_log"]).parent / "plots"
-        folder.mkdir(exist_ok=True)
+        folder = _plots(trial_list[-1]["episode_log"])
         table(trial_list, path=folder / "trials.csv", show=False)
     return written
+
+
+def _plots(episode_log: str) -> Path:
+    """The plots folder of an episode log's shift (<shift>/plots/), or of its day folder before 12-06
+    (<day>_V2/plots/)."""
+    log = Path(episode_log)
+    folder = (log.parent.parent if log.parent.name == "logs" else log.parent) / "plots"
+    folder.mkdir(exist_ok=True)
+    return folder
 
 
 def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save: bool = True,

@@ -93,7 +93,7 @@ def test_block_waits_out_drops(armed, monkeypatch):     # noqa: F811
          *[fake(150.0 + i % 3, fraction=0.8) for i in range(2 + (n - 1) * (1 + plan.PROPOSALS))])
     trials = plan.block(None, 1100.0, seed=7)
     assert [t["stop"] for t in trials] == ["the end of the schedule"] * n
-    log = [json.loads(line) for line in open(trials[0]["episode_log"])]
+    log = [json.loads(line) for line in session.local(trials[0]["episode_log"]).read_text().splitlines()]
     assert [e["beam_state"] for e in log if "held" in e] == [False] * (advise.ALERT_HOLDS + 1)
 
 
@@ -137,7 +137,8 @@ def test_watch_and_hold(monkeypatch):
         plan.hold(None, 1100.0, "A", "es", minutes=0)
     line = plan.watch(None, 1100.0, "A", "es", minutes=0)
     assert line["trial"] == "watch" and line["stop"] == "the time limit" and line["controller"] == "es"
-    first = json.loads(open(line["episode_log"]).readline())
+    assert line["episode_log"].startswith(f"{session.SHIFT}/logs/episode_")          # relative to DATA
+    first = json.loads(session.local(line["episode_log"]).read_text().splitlines()[0])
     assert first["es"]["settings"]["decay_rate"] == 1.0 and es.SETTINGS["decay_rate"] == 0.98
     clock = itertools.count(0.0, 10.0)                   # 10 s a call: a few steps fit in the minute
     monkeypatch.setattr(advise.time, "time", lambda: next(clock))

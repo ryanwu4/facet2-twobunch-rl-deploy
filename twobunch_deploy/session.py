@@ -12,8 +12,16 @@
   actuate.py)
 - start_pv_log() and stop_pv_log(), an optional record of the phase, bunch-length and TCAV PVs over a whole session
 
-Records go in folders by kind, data/<date>_<kind>/ (S1 to S9 for the camera and PV checks and the steps, V2 for the
-writes, goals' episodes and plans): the folder names of the first sessions, kept so records stay comparable."""
+Records go in one folder per shift, data/<shift>/ (12-06), with a subfolder per kind:
+  steps/        each step's record, frames and figure
+  backgrounds/  the backgrounds and pedestals the steps are read with
+  logs/         the episode, plan and ledger logs, pre_shift()'s session record and the PV log
+  tests/        the camera, PV, processing and write tests, peeks and watches
+  notebooks/    copies of the console and monitor notebooks (from_srv01.sh); plots/: the monitor's figures
+Each file is named <name>_<time> (<time>: YYYYMMDD_HHMMSS), so a shift past midnight never repeats a name. A record
+names other records by their path relative to data/, so the records stay valid wherever data/ is copied (local()).
+Records from before 12-06 are in day folders, data/<date>_<stage>/ (S1-S9, V2), and name others by absolute paths on
+the host; the readers (monitor.py, tools/session_table.py) read both."""
 from __future__ import annotations
 
 import datetime
@@ -38,6 +46,20 @@ REPO = Path(__file__).resolve().parents[1]
 # 15-40 GB (ops, 12-01). The docstrings below say data/ for it.
 DATA = Path(os.environ.get("TWOBUNCH_DATA", REPO / "data"))
 
+
+def _shift_name(name: str) -> str:
+    """`name`, if it is one folder name: a shift's records must sit in a folder directly in DATA, where the ledger
+    bookkeeping (actuate._reversed), the monitor and check_pull look."""
+    if not name or name in (".", "..") or "/" in name:
+        raise ValueError(f"shift {name!r}: one folder name, e.g. 2027-01-10_mbrl")
+    return name
+
+
+# The shift's folder in DATA (12-06): TWOBUNCH_SHIFT, set before Jupyter starts like TWOBUNCH_DATA so every kernel
+# shares it (e.g. 2027-01-10_mbrl), or set_shift() in the console's settings cell; unset, the date this kernel started,
+# which it keeps past midnight.
+SHIFT = _shift_name(os.environ.get("TWOBUNCH_SHIFT") or f"{datetime.date.today():%Y-%m-%d}")
+
 # (module the package imports, its distribution name for the version)
 DEPENDENCIES = [("numpy", "numpy"), ("scipy", "scipy"), ("matplotlib", "matplotlib"), ("epics", "pyepics")]
 # Channel Access settings. pyepics sets EPICS_CA_MAX_ARRAY_BYTES itself on its first CA call when it is
@@ -52,7 +74,7 @@ PULSES_PER_SECOND = 360
 
 def check_env() -> dict:
     """Host, user, Python, package versions and EPICS settings of this session, the code it runs and where its
-    records go (DATA).
+    records go (DATA, and the shift's folder in it).
 
     Imports the runtime dependencies (importing pyepics loads no Channel Access library) and reads no PV.
     """
@@ -60,7 +82,7 @@ def check_env() -> dict:
     env = {"time": datetime.datetime.now().isoformat(timespec="seconds"), "host": socket.gethostname(),
            "user": getpass.getuser(), "python": sys.version.split()[0], "executable": sys.executable,
            "platform": platform.platform(), "git_commit": git_commit(), "code_sha256": code_sha256(),
-           "epics_env": epics_env, "data": str(DATA), "packages": {}, "import_errors": {}}
+           "epics_env": epics_env, "data": str(DATA), "shift": SHIFT, "packages": {}, "import_errors": {}}
     for module, dist in DEPENDENCIES:
         try:
             importlib.import_module(module)
@@ -100,11 +122,48 @@ def code_sha256() -> str:
     return h.hexdigest()
 
 
-def save_record(stage: str, name: str, record: dict) -> Path:
-    """Write record as JSON to data/<date>_<stage>/<name>_<HHMMSS>.json and return the path."""
-    now = datetime.datetime.now()
-    path = DATA / f"{now:%Y-%m-%d}_{stage}" / f"{name}_{now:%H%M%S}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
+def set_shift(name: str) -> None:
+    """Records from here on go to data/<name>/, for this kernel only (the console's settings cell, 12-06)."""
+    global SHIFT
+    SHIFT = _shift_name(name)
+
+
+def folder(kind: str) -> Path:
+    """The shift's folder for `kind` (steps, backgrounds, logs, tests, notebooks, plots), made if needed."""
+    path = DATA / SHIFT / kind
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def new_path(kind: str, name: str, suffix: str) -> Path:
+    """A new file's path: <shift>/<kind>/<name>_<YYYYMMDD>_<HHMMSS><suffix>."""
+    return folder(kind) / f"{name}_{datetime.datetime.now():%Y%m%d_%H%M%S}{suffix}"
+
+
+def relative(path: str | Path) -> str:
+    """`path` as records keep it: relative to DATA (or absolute, if it isn't in DATA). A relative path is taken as
+    one already."""
+    if not Path(path).is_absolute():
+        return str(path)
+    path = Path(path).resolve()
+    try:
+        return str(path.relative_to(DATA.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def local(recorded: str | Path) -> Path:
+    """A path a record holds, here: a relative one is under DATA. An absolute one (records before 12-06) is used as it
+    is if it exists, else the same <day folder>/<file> under DATA (records copied back from the host)."""
+    path = Path(recorded)
+    if not path.is_absolute():
+        return DATA / path
+    return path if path.exists() else DATA.joinpath(*path.parts[-2:])
+
+
+def save_record(kind: str, name: str, record: dict) -> Path:
+    """Write record as JSON to <shift>/<kind>/<name>_<YYYYMMDD>_<HHMMSS>.json and return the path."""
+    path = new_path(kind, name, ".json")
     path.write_text(json.dumps(record, indent=1))
     return path
 
@@ -123,7 +182,7 @@ def pulse_id_steps(pulse_ids: list[int]) -> dict[int, int]:
 def capture_test(seconds: float = 30, n_saved: int = 10) -> dict:
     """Capture the DTOTR2 camera for `seconds` and summarise what arrived.
 
-    Saves the summary to data/<date>_S1/capture_test_<HHMMSS>.json and, next to it (.npz), every frame's
+    Saves the summary to tests/capture_test_<time>.json and, next to it (.npz), every frame's
     pulse ID, timestamp and arrival time, plus `n_saved` raw frames spread over the capture.
     """
     import numpy as np                  # imported here, so that check_env() runs even without numpy or pyepics
@@ -145,7 +204,7 @@ def capture_test(seconds: float = 30, n_saved: int = 10) -> dict:
             "min": int(min(f.data.min() for f in frames)),
             "max": int(max(f.data.max() for f in frames)),
         })
-    path = save_record("S1", "capture_test", summary)
+    path = save_record("tests", "capture_test", summary)
     if frames:
         saved = frames[::max(1, len(frames) // n_saved)][:n_saved]
         np.savez_compressed(path.with_suffix(".npz"), pulse_id=[f.pulse_id for f in frames],
@@ -158,7 +217,7 @@ def capture_test(seconds: float = 30, n_saved: int = 10) -> dict:
 def geometry_test(seconds: float = 3) -> dict:
     """The camera settings, then the hand crop of every frame captured for `seconds` (screen.trained_frame).
 
-    Saves the summary to data/<date>_S2/geometry_test_<HHMMSS>.json and, next to it, every frame's pulse ID,
+    Saves the summary to tests/geometry_test_<time>.json and, next to it, every frame's pulse ID,
     the newest raw frame and every frame's hand crop (.npz), and viz.geometry's figure of the newest frame
     (.png).
     """
@@ -173,7 +232,7 @@ def geometry_test(seconds: float = 3) -> dict:
     summary = {"camera": camera, "trained": screen.TRAINED,
                "differs": [k for k in screen.TRAINED if camera[k] != screen.TRAINED[k]],
                "frames": len(frames), "trained_shape": list(trained.shape[1:])}
-    path = save_record("S2", "geometry_test", summary)
+    path = save_record("tests", "geometry_test", summary)
     np.savez_compressed(path.with_suffix(".npz"), pulse_id=[f.pulse_id for f in frames], raw=frames[-1].data,
                         trained=trained)
     fig = viz.geometry(frames[-1].data, camera, f"DTOTR2, pulse ID {frames[-1].pulse_id}")
@@ -211,7 +270,7 @@ def take_background(seconds: float = 5) -> Background:
 
     Nothing here checks that the frames have no beam: the console's background checklist does, from the record and
     the figure.
-    Saves data/<date>_S3/background_<HHMMSS>.json, .npz and .png (save_background).
+    Saves backgrounds/background_<time>.json, .npz and .png (save_background).
     """
     camera, frames, crops = hand_crops(seconds)
     return save_background("background", crops.mean(axis=0), camera, frames, crops)
@@ -222,7 +281,7 @@ def pedestal(seconds: float = 5) -> Background:
     every frame captured for `seconds` with beam on (screen.pedestal).
 
     Records the fraction of pixels THRESHOLD or more above the median: the beam's share of the crop, a few percent
-    in the DAQ runs. Saves data/<date>_S3/pedestal_<HHMMSS>.json, .npz and .png (save_background).
+    in the DAQ runs. Saves backgrounds/pedestal_<time>.json, .npz and .png (save_background).
     """
     import numpy as np
     from . import screen
@@ -236,7 +295,7 @@ def pedestal(seconds: float = 5) -> Background:
 
 def save_background(name: str, image: np.ndarray, camera: dict, frames: list, crops: np.ndarray,
                     **extra) -> Background:
-    """Save a background to data/<date>_S3/<name>_<HHMMSS>: the record (.json: camera settings, frame count, each
+    """Save a background to backgrounds/<name>_<time>: the record (.json: camera settings, frame count, each
     frame's max and mean, the background's min, mean and max, and `extra`), the background with every frame's
     hand crop and pulse ID (.npz), and viz.background's figure (.png)."""
     import numpy as np
@@ -247,24 +306,25 @@ def save_background(name: str, image: np.ndarray, camera: dict, frames: list, cr
               "frame_mean": [round(float(c[:screen.PIXEL_ROWS].mean()), 2) for c in crops],
               "background": {"min": float(pixels.min()), "mean": float(pixels.mean()), "max": float(pixels.max())},
               **extra}
-    path = save_record("S3", name, record)
+    path = save_record("backgrounds", name, record)
     np.savez_compressed(path.with_suffix(".npz"), background=image, crops=crops,
                         pulse_id=[f.pulse_id for f in frames])
     brightest = int(np.argmax(record["frame_max"]))
     fig = viz.background(image, crops[brightest], f"{path.stem}: {len(frames)} frames; "
                          f"brightest pulse ID {frames[brightest].pulse_id}")
     fig.savefig(path.with_suffix(".png"))
-    return Background(image, str(path.with_suffix(".npz")), record)
+    return Background(image, relative(path.with_suffix(".npz")), record)
 
 
 def load_background(path: str | Path) -> Background:
-    """A background saved by take_background() or pedestal() (its .npz), with its record."""
+    """A background saved by take_background() or pedestal() (its .npz, as a step record names it: relative to
+    DATA, or absolute), with its record."""
     import numpy as np
 
-    path = Path(path)
+    path = local(path)
     with np.load(path) as saved:
         image = saved["background"]
-    return Background(image, str(path), json.loads(path.with_suffix(".json").read_text()))
+    return Background(image, relative(path), json.loads(path.with_suffix(".json").read_text()))
 
 
 def peek(background: Background, seconds: float = 0.5) -> dict:
@@ -272,7 +332,7 @@ def peek(background: Background, seconds: float = 0.5) -> dict:
     its TCAV tag and readbacks.
 
     Captures for `seconds` with the TCAV readbacks (acquire.capture) and takes the last frame. Saves the summary to
-    data/<date>_S3/peek_<HHMMSS>.json and, next to it, the raw frame and its hand crop (.npz) and the figure (.png).
+    tests/peek_<time>.json and, next to it, the raw frame and its hand crop (.npz) and the figure (.png).
     """
     import numpy as np
     from . import acquire
@@ -281,7 +341,7 @@ def peek(background: Background, seconds: float = 0.5) -> dict:
     if not capture.frames:
         raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     summary, crop, fig = newest(capture, background)
-    path = save_record("S3", "peek", summary)
+    path = save_record("tests", "peek", summary)
     np.savez_compressed(path.with_suffix(".npz"), raw=capture.frames[-1].data, crop=crop)
     fig.savefig(path.with_suffix(".png"))
     return summary
@@ -322,7 +382,7 @@ def watch(background: Background, seconds: float = 30, every_s: float = 1.0) -> 
     while it runs: only between steps.
 
     Saves no frames: each look's pulse ID, TCAV tag, x_d - x_w (m) and drive fraction (None without a cut), to
-    data/<date>_S3/watch_<HHMMSS>.json. Returns the same list.
+    tests/watch_<time>.json. Returns the same list.
     """
     import matplotlib.pyplot as plt
     from IPython.display import clear_output, display
@@ -343,7 +403,7 @@ def watch(background: Background, seconds: float = 30, every_s: float = 1.0) -> 
                           "x_d - x_w": None if stats is None else stats["x_d"] - stats["x_w"],
                           "frac_d": None if stats is None else stats["frac_d"]})
         time.sleep(max(0.0, every_s - (time.time() - start)))
-    save_record("S3", "watch", {"seconds": seconds, "every_s": every_s, "background": background.path,
+    save_record("tests", "watch", {"seconds": seconds, "every_s": every_s, "background": background.path,
                                 "looks": looks})
     return looks
 
@@ -355,7 +415,7 @@ def peek_strip(background: Background, seconds: float = 4, streak_um_per_deg: fl
     frame's cut (screen.reading): one pair without row correction, so not the controller's reading, which takes the
     medians of a step's frames (step()).
 
-    Saves the summary (each frame's pulse ID, tag, cut and band statistics) to data/<date>_S3/peek_strip_<HHMMSS>.json
+    Saves the summary (each frame's pulse ID, tag, cut and band statistics) to tests/peek_strip_<time>.json
     and, next to it, every frame's hand crop, pulse ID and tag (.npz) and the figure (.png).
     """
     import numpy as np
@@ -384,7 +444,7 @@ def peek_strip(background: Background, seconds: float = 4, streak_um_per_deg: fl
                "background": background.path, "camera": capture.camera, "streak_um_per_deg": streak_um_per_deg,
                "one_pair": pair, "per_frame": {"pulse_id": pulse_ids, "tag": [str(t) for t in capture.tags],
                                                "cut": cuts, "band_stats": stats}}
-    path = save_record("S3", "peek_strip", summary)
+    path = save_record("tests", "peek_strip", summary)
     np.savez_compressed(path.with_suffix(".npz"), crops=crops, pulse_id=pulse_ids, tag=capture.tags.astype(str))
     t = [(pulse_id - pulse_ids[0]) % PULSE_ID_PERIOD / PULSES_PER_SECOND for pulse_id in pulse_ids]
     title = (f"{len(capture.frames)} frames, own valleys, no row correction; "
@@ -399,7 +459,7 @@ def processing_test(backgrounds: list[Background], seconds: float = 10) -> dict:
     fraction of frames whose own valley gives a cut, the processing time per frame (hand crop to band
     statistics), and the medians of the summed intensity and of the band statistics.
 
-    Saves the summary to data/<date>_S3/processing_test_<HHMMSS>.json and, next to it, every frame's pulse ID
+    Saves the summary to tests/processing_test_<time>.json and, next to it, every frame's pulse ID
     and hand crop (.npz): with the backgrounds' .npz, each frame's processing can be redone offline.
     """
     import numpy as np
@@ -427,7 +487,7 @@ def processing_test(backgrounds: list[Background], seconds: float = 10) -> dict:
             "processing_s": {"median": float(np.median(seconds_per_frame)), "max": max(seconds_per_frame)},
             "intensity_median": float(np.median(intensity)),
             "median": {k: float(np.median([s[k] for s in found])) for k in keys} if found else {}})
-    path = save_record("S3", "processing_test", summary)
+    path = save_record("tests", "processing_test", summary)
     np.savez_compressed(path.with_suffix(".npz"), pulse_id=[f.pulse_id for f in frames],
                         crops=np.stack([screen.trained_frame(f.data, camera) for f in frames]))
     return summary
@@ -439,7 +499,7 @@ def tcav_test(seconds: float = 10) -> dict:
     fraction of frames with both readbacks of their pulse; the tags and the frames dropped; each readback's minimum,
     median and maximum per tag.
 
-    Saves the summary to data/<date>_S4/tcav_test_<HHMMSS>.json and, next to it (.npz), every frame's pulse ID,
+    Saves the summary to tests/tcav_test_<time>.json and, next to it (.npz), every frame's pulse ID,
     timestamp, readbacks, tag and drop, and every update.
     """
     import numpy as np
@@ -459,7 +519,7 @@ def tcav_test(seconds: float = 10) -> dict:
         if t != "unmatched":
             summary["range"][t] = {k: [float(f(v[capture.tags == t])) for f in (np.min, np.median, np.max)]
                                    for k, v in (("amplitude", capture.amplitude), ("phase", capture.phase))}
-    path = save_record("S4", "tcav_test", summary)
+    path = save_record("tests", "tcav_test", summary)
     np.savez_compressed(path.with_suffix(".npz"), **frame_arrays(capture))
     return summary
 
@@ -488,7 +548,7 @@ class Reading(NamedTuple):
         """Draw the step (viz.step) and save the figure next to its record (.png)."""
         from . import viz
 
-        viz.step(self.record, self.medians, self.updates).savefig(Path(self.path).with_suffix(".png"))
+        viz.step(self.record, self.medians, self.updates).savefig(local(self.path).with_suffix(".png"))
 
 
 def step(background: Background, streak_um_per_deg: float, seconds: float = 15, drop_s: float = 1.0,
@@ -501,7 +561,7 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     rescaled first.
 
     Without both polarities, an off frame or a cut the reading is invalid (its checks say which), but everything the
-    frames allow is still computed and recorded. Saves data/<date>_S5/step_<HHMMSS>.json (the reading and its checks,
+    frames allow is still computed and recorded. Saves steps/step_<time>.json (the reading and its checks,
     counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV, each bunch-length
     and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read just
     before it (None if it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag,
@@ -571,37 +631,37 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
                       "phase": [None if np.isnan(p) else float(p) for p in capture.phase],
                       "tag": [str(t) for t in capture.tags], "drop": capture.drop.tolist(),
                       "intensity": read.intensity, "x_rms": read.x_rms, "band_stats": read.stats}}
-    path = save_record("S5", "step", record)
+    path = save_record("steps", "step", record)
     arrays = {"crops": crops, **frame_arrays(capture), **{f"median_{s}": m for s, m in read.medians.items()}}
     if read.reference is not None:
         arrays.update(reference_image=read.reference.image, reference_centroids=read.reference.centroids,
                       reference_shifts=read.reference.shifts)
     np.savez_compressed(path.with_suffix(".npz"), **arrays)
-    return Reading(record, str(path), read.medians, capture.updates)
+    return Reading(record, relative(path), read.medians, capture.updates)
 
 
 def phases_test(seconds: float = 60) -> dict:
     """Every update of the L1 and L2 PVs (pvs.L1, pvs.L2) during `seconds`, without the camera (monitor_test).
-    Saves to data/<date>_S6/phases_test_<HHMMSS>."""
+    Saves to tests/phases_test_<time>."""
     from . import pvs
 
-    return monitor_test("S6", "phases_test", [*pvs.L1, *pvs.L2], seconds)
+    return monitor_test("tests", "phases_test", [*pvs.L1, *pvs.L2], seconds)
 
 
 def drift_test(seconds: float = 60) -> dict:
     """Every update of the bunch-length and drift PVs (pvs.BLEN, pvs.DRIFT) during `seconds`, without the camera
-    (monitor_test). Saves to data/<date>_S8/drift_test_<HHMMSS>."""
+    (monitor_test). Saves to tests/drift_test_<time>."""
     from . import pvs
 
-    return monitor_test("S8", "drift_test", [*pvs.BLEN, *pvs.DRIFT], seconds)
+    return monitor_test("tests", "drift_test", [*pvs.BLEN, *pvs.DRIFT], seconds)
 
 
-def monitor_test(stage: str, name: str, names: list[str], seconds: float) -> dict:
+def monitor_test(kind: str, name: str, names: list[str], seconds: float) -> dict:
     """Every update of the PVs `names` during `seconds`, without the camera. For each PV, what step() records
     (acquire.summarise) with the standard deviation, minimum and maximum of the finite values, the pulse-ID steps
     between updates and the age of the first update (for a setpoint, the time since it was last written).
 
-    Saves the summary to data/<date>_<stage>/<name>_<HHMMSS>.json and, next to it, every update (.npz) and each PV
+    Saves the summary to <kind>/<name>_<time>.json and, next to it, every update (.npz) and each PV
     against time (viz.phases, .png).
     """
     import numpy as np
@@ -621,7 +681,7 @@ def monitor_test(stage: str, name: str, names: list[str], seconds: float) -> dic
         if mine:
             summary["pvs"][pv].update(pulse_id_steps=pulse_id_steps([u.pulse_id for u in mine]),
                                       first_age_s=start - mine[0].timestamp)
-    path = save_record(stage, name, summary)
+    path = save_record(kind, name, summary)
     np.savez_compressed(path.with_suffix(".npz"), name=[u.name for u in updates],
                         pulse_id=[u.pulse_id for u in updates], timestamp=[u.timestamp for u in updates],
                         value=[u.value for u in updates])
@@ -634,7 +694,7 @@ def optics_test() -> dict:
     live value, the DAQ's, and the difference, in the supply's units and in percent of the DAQ's (large for the
     correctors, which sit near 0); None for a supply that doesn't answer.
 
-    Saves the summary to data/<date>_S8/optics_test_<HHMMSS>.json.
+    Saves the summary to tests/optics_test_<time>.json.
     """
     from . import machine, pvs
 
@@ -644,7 +704,7 @@ def optics_test() -> dict:
         summary[name] = None if m is None else {"value": m["value"], "daq": daq, "units": m["units"],
                                                 "difference": m["value"] - daq,
                                                 "difference_pct": 100 * (m["value"] - daq) / abs(daq)}
-    save_record("S8", "optics_test", summary)
+    save_record("tests", "optics_test", summary)
     return summary
 
 
@@ -653,7 +713,7 @@ def check_pvs() -> dict:
     don't, and each one's value (an array's first element), element count, units, host, alarm severity and age (seconds
     since its timestamp: for a setpoint, since it was last written; for the gateway's PVs, since the gateway's update).
 
-    Saves the summary to data/<date>_S9/check_pvs_<HHMMSS>.json.
+    Saves the summary to tests/check_pvs_<time>.json.
     """
     from . import machine, pvs
 
@@ -662,25 +722,24 @@ def check_pvs() -> dict:
     summary = {"answered": sum(m is not None for m in got.values()), "pvs": len(got),
                "missing": [name for name, m in got.items() if m is None],
                "read": {name: None if m is None else {**m, "age_s": now - m["timestamp"]} for name, m in got.items()}}
-    save_record("S9", "check_pvs", summary)
+    save_record("tests", "check_pvs", summary)
     return summary
 
 
 def status() -> dict:
-    """Today's session from its records on disk (data/<date>_*/), so it survives a kernel restart: how many
+    """The shift's session from its records on disk (data/<shift>/), so it survives a kernel restart: how many
     records and when the first and latest were saved, how many steps were taken and how many were valid, and the
     latest step's path, reading, streak calibration and background."""
-    today = f"{datetime.date.today():%Y-%m-%d}"
-    records = sorted(DATA.glob(f"{today}_*/*.json"), key=lambda p: p.stat().st_mtime)
-    step_paths = sorted(DATA.glob(f"{today}_S5/step_*.json"))
+    records = sorted((DATA / SHIFT).glob("*/*.json"), key=lambda p: p.stat().st_mtime)
+    step_paths = sorted((DATA / SHIFT / "steps").glob("step_*.json"))
     steps = [json.loads(p.read_text()) for p in step_paths]
     saved = [datetime.datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds") for p in records]
-    summary = {"date": today, "records": len(records), "first": saved[0] if saved else None,
+    summary = {"shift": SHIFT, "records": len(records), "first": saved[0] if saved else None,
                "latest": saved[-1] if saved else None, "steps": len(steps),
                "valid_steps": sum(step["valid"] for step in steps)}
     if steps:
         last = steps[-1]
-        summary["last_step"] = {"path": str(step_paths[-1]), "valid": last["valid"], "reading": last["reading"],
+        summary["last_step"] = {"path": relative(step_paths[-1]), "valid": last["valid"], "reading": last["reading"],
                                 "streak_um_per_deg": last["streak_um_per_deg"], "background": last["background"]}
     return summary
 
@@ -688,10 +747,10 @@ def status() -> dict:
 def hold_test(seconds: float = 600) -> dict:
     """Every update of the L1, L2 and bunch-length PVs during `seconds` with nothing written (monitor_test): with
     PREQ's feedback off, the L1 readbacks' scatter and the BC11 bunch-length drift. Saves to
-    data/<date>_V2/hold_test_<HHMMSS>."""
+    tests/hold_test_<time>."""
     from . import pvs
 
-    return monitor_test("V2", "hold_test", [*pvs.L1, *pvs.L2, *pvs.BLEN], seconds)
+    return monitor_test("tests", "hold_test", [*pvs.L1, *pvs.L2, *pvs.BLEN], seconds)
 
 
 def staircase(kind: str, step: float, n: int, hold_s: float = 10) -> dict:
@@ -701,7 +760,7 @@ def staircase(kind: str, step: float, n: int, hold_s: float = 10) -> dict:
     median of each of those PVs over the hold before it and the hold after it (each move's effect on the L1 readbacks,
     the BC11 bunch length and the subbooster setpoints). Needs an armed session.
 
-    Saves the summary to data/<date>_V2/staircase_<kind>_<HHMMSS>.json and every update (.npz).
+    Saves the summary to tests/staircase_<kind>_<time>.json and every update (.npz).
     """
     import numpy as np
     from . import actuate, machine, pvs
@@ -740,7 +799,7 @@ def staircase(kind: str, step: float, n: int, hold_s: float = 10) -> dict:
     summary = {"kind": kind, "step": step, "n": n, "hold_s": hold_s, "refused": refused,
                "moves": [{**m, "hold_before": medians(m["began"] - hold_s, m["began"]),
                           "hold_after": medians(m["ended"], m["ended"] + hold_s)} for m in moves]}
-    path = save_record("V2", f"staircase_{kind}", summary)
+    path = save_record("tests", f"staircase_{kind}", summary)
     np.savez_compressed(path.with_suffix(".npz"), name=[u.name for u in updates],
                         pulse_id=[u.pulse_id for u in updates], timestamp=[u.timestamp for u in updates],
                         value=[u.value for u in updates])
@@ -753,7 +812,7 @@ _pv_log: dict | None = None     # the running PV log: its thread and stop event
 def start_pv_log(names: list[str] | None = None, file_s: float = 3600) -> None:
     """Optional (off unless started; Ryan 11-26): a background thread records every update of `names` (default
     the L1 and L2 phase, bunch-length, beam and TCAV PVs, about 440 a second at 10 Hz) over the whole session,
-    between steps and during holds too, one file per `file_s` (data/<date>_V2/pvlog_<HHMMSS>.npz: each update's PV,
+    between steps and during holds too, one file per `file_s` (logs/pvlog_<time>.npz: each update's PV,
     pulse ID, timestamp and value). Runs beside step()'s own monitors. stop_pv_log() saves the last file and ends it."""
     import threading
 
@@ -786,6 +845,7 @@ def _pv_log_loop(names: list[str], file_s: float, stop) -> None:
 
     while not stop.is_set():
         began = datetime.datetime.now()
+        path = folder("logs") / f"pvlog_{began:%Y%m%d_%H%M%S}.npz"     # the shift's when the file began
         try:
             with machine.updates(names) as got:
                 stop.wait(file_s)
@@ -793,8 +853,6 @@ def _pv_log_loop(names: list[str], file_s: float, stop) -> None:
             print(f"PV log: {e!r}; trying again in 10 s")
             stop.wait(10)
             continue
-        path = DATA / f"{began:%Y-%m-%d}_V2" / f"pvlog_{began:%H%M%S}.npz"
-        path.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(path, name=[u.name for u in got], pulse_id=[u.pulse_id for u in got],
                             timestamp=[u.timestamp for u in got], value=[u.value for u in got])
 

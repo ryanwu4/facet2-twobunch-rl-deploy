@@ -88,13 +88,14 @@ def test_only_the_latest_reading_keeps_its_frames(monkeypatch):
 
 
 def test_goals_kept_until_removed_or_replaced(monkeypatch, tmp_path):
-    """The goal store outlives the day: a goal recorded today is used tomorrow (its episode log in tomorrow's folder);
+    """The goal store outlives the shift: a goal recorded in one shift is used in the next (its episode log in the next
+    shift's folder);
     recording under its name replaces it; once removed, use_goal() refuses with the goals left."""
     goal = start(monkeypatch, fake(160.0))
-    monkeypatch.setattr(advise, "_day", lambda: tmp_path)                   # the next day's folder
+    monkeypatch.setattr(session, "SHIFT", "next")                           # the next shift's folder
     advise.step(None, 1100.0)
     advise.use_goal("A")
-    assert advise._episode["goal"] == goal and advise._episode["log"].parent == tmp_path
+    assert advise._episode["goal"] == goal and advise._episode["log"].parent == session.DATA / "next" / "logs"
     replaced = advise.record_goal("A")                                       # the last three: 152, 154, 160 um
     assert replaced["bunch_spacing"] == pytest.approx(155.333e-6, abs=1e-9) and list(advise._goals()) == ["A"]
     advise.remove_goal("A")
@@ -602,5 +603,5 @@ def test_pre_shift_record(replay, capsys):
     assert rows["S1EL (2145) mover x pot readback, mm"]["inside"] is True
     assert rows["S2ER (2335) mover x pot readback, mm"]["value"] == pytest.approx(0.9)
     assert rows["S2ER (2335) mover x pot readback, mm"]["inside"] is False
-    [saved] = advise._day().glob("session_*.json")
+    [saved] = session.folder("logs").glob("session_*.json")
     assert json.loads(saved.read_text())["entered"] == entered and "OUTSIDE" in capsys.readouterr().out

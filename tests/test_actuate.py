@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import epics
 import pytest
@@ -39,7 +38,7 @@ def fresh(replay, knob, tmp_path, monkeypatch):
 @pytest.fixture
 def armed(fresh):
     first = actuate.arm("test")
-    yield fresh, Path(actuate.state()["ledger"]), first
+    yield fresh, session.local(actuate.state()["ledger"]), first
 
 
 def lines(ledger):
@@ -69,7 +68,8 @@ def test_arm_refused_while_preq_moves(replay, knob, tmp_path, monkeypatch):
 def test_moves(armed):
     start, ledger, first = armed
     assert first["start"] == start and first["armed"] == "test" and first["write"] == pvs.WRITE
-    assert json.loads(actuate.lock_path().read_text())["ledger"] == str(ledger)
+    assert json.loads(actuate.lock_path().read_text())["ledger"] == session.relative(ledger)    # relative to DATA
+    assert ledger.parent == session.DATA / session.SHIFT / "logs"
     l1 = actuate.move_l1(0.1)
     l2 = actuate.move_l2(0.3)
     now = {n: machine.get(n) for n in SETPOINTS}
@@ -104,7 +104,7 @@ def test_session_settings(fresh):
     actuate.move_l1(0.25)
     with pytest.raises(ValueError, match="budget"):
         actuate.move_l1(0.01)
-    ledger = Path(actuate.state()["ledger"])
+    ledger = session.local(actuate.state()["ledger"])
     actuate._session = None                     # the session dies; a new one at the default limits takes over
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
@@ -231,7 +231,7 @@ def test_staircase(armed, monkeypatch):
         assert abs(m["hold_after"][name] - m["hold_before"][name] - m["delta"]) < 1e-6
     now = {n: machine.get(n) for n in pvs.L1_SETPOINTS}
     assert all(abs(now[n] - start[n]) < 1e-6 for n in now)
-    [record] = session.DATA.glob("*_V2/staircase_L1_*.json")
+    [record] = session.DATA.glob("*/tests/staircase_L1_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
     assert record.with_suffix(".npz").exists()
 
@@ -260,7 +260,7 @@ def test_external_l1_moves_logged_and_kept(fresh):
         epics.caput(name, machine.get(name) + 0.2, wait=True)
     assert actuate.external_moves()["L1"] == pytest.approx(0.2, abs=1e-6)
     actuate.move_l1(0.1)
-    ledger = Path(actuate.state()["ledger"])
+    ledger = session.local(actuate.state()["ledger"])
     external = [e for e in lines(ledger)[1:] if e["state"] == "external"]
     assert len(external) == 1 and external[0]["write"] is None and external[0]["kind"] == "L1"
     for name in pvs.L1_SETPOINTS:
@@ -270,3 +270,29 @@ def test_external_l1_moves_logged_and_kept(fresh):
     for name in pvs.L1_SETPOINTS:
         assert machine.get(name) == pytest.approx(start[name] + 0.2, abs=1e-6)
     assert actuate.state()["net"]["L1"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_reversed_across_layouts(tmp_path, monkeypatch):
+    """A write counts as reversed whether the undo line names its ledger relative to DATA (12-06 on, from a shift's
+    logs/) or by the absolute path a day folder's ledger recorded before 12-06; and with DATA reached through a
+    symlink."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    undone = tmp_path / "2026-12-03_V2" / "ledger_100000.jsonl"
+    old = tmp_path / "2026-12-03_V2" / "ledger_110000.jsonl"
+    new = tmp_path / "2027-01-10_mbrl" / "logs" / "ledger_20270110_090000.jsonl"
+    new.parent.mkdir(parents=True)
+    undone.parent.mkdir()
+    undone.write_text("{}\n")
+    old.write_text("{}\n" + json.dumps({"state": "done", "undo": {"ledger": str(undone), "write": 1}}) + "\n")
+    new.write_text("{}\n" + json.dumps({"state": "done", "undo": {"ledger": "2026-12-03_V2/ledger_100000.jsonl",
+                                                                   "write": 2}}) + "\n"
+                   + json.dumps({"state": "done", "undo": None}) + "\n")
+    assert actuate._reversed(undone.resolve()) == {1, 2}
+    shifted = new.parent / "ledger_20270110_080000.jsonl"                    # a shift's ledger, undone from the same shift
+    shifted.write_text("{}\n")
+    with open(new, "a") as f:
+        print(json.dumps({"state": "done", "undo": {"ledger": session.relative(shifted), "write": 3}}), file=f)
+    link = tmp_path.parent / f"{tmp_path.name}_link"
+    link.symlink_to(tmp_path)
+    monkeypatch.setattr(session, "DATA", link)
+    assert actuate._reversed(shifted.resolve()) == {3} and actuate._reversed(undone.resolve()) == {1, 2}

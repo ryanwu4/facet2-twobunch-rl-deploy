@@ -64,26 +64,46 @@ def test_trials_scores_and_figures(monkeypatch, capsys):
     assert monitor.hold_series(tr[3]).axes
     written = monitor.save_finished()
     assert sorted(p.name for p in written) == sorted(
-        [f"{t['time']:%H%M%S}_{t['kind']}_{t['controller']}.png" for t in tr] +
-        [f"{tr[3]['time']:%H%M%S}_watch_mbrl_series.png", "block_2026-12-03T140000.png"])
+        [f"{t['time']:%Y%m%d_%H%M%S}_{t['kind']}_{t['controller']}.png" for t in tr] +
+        [f"{tr[3]['time']:%Y%m%d_%H%M%S}_watch_mbrl_series.png", "block_2026-12-03T140000.png"])
     assert monitor.save_finished() == [] and (written[0].parent / "trials.csv").exists()
+    assert written[0].parent == session.DATA / session.SHIFT / "plots"
 
 
-def test_trials_after_midnight(monkeypatch):
-    """A kernel keeps its first day's plan log, so trials after midnight are logged in the day before's folder: they
-    are found (12-04). By default only the last WINDOW_HOURS' trials are listed, and a logged trial older than that is
-    not taken for a running one."""
+def test_trials_from_day_folders(monkeypatch):
+    """Records from before 12-06: a plan log in a day folder (<day>_V2/plan_<HHMMSS>.jsonl, in the day before's when
+    a kernel ran past midnight) naming its episode logs by absolute path. Its trials are found as the shifts' are. By
+    default only the last WINDOW_HOURS' trials are listed, and a logged trial older than that is not taken for a
+    running one."""
     block(monkeypatch)
-    plan_log = next(session.DATA.glob("*_V2/plan_*.jsonl"))
+    plan_log = next(session.DATA.glob("*/logs/plan_*.jsonl"))
     yesterday = session.DATA / f"{datetime.date.today() - datetime.timedelta(days=1)}_V2"
     yesterday.mkdir()
     lines = [json.loads(line) for line in plan_log.read_text().splitlines()]
     lines[0]["time"] = (datetime.datetime.now() - datetime.timedelta(hours=monitor.WINDOW_HOURS + 1)).isoformat()
-    (yesterday / plan_log.name).write_text("".join(json.dumps(line) + "\n" for line in lines))
+    for line in lines:                          # each episode log moved there too, under its name then
+        log = session.local(line["episode_log"])
+        old = yesterday / ("episode_" + log.stem.split("_", 2)[2] + ".jsonl")       # episode_<HHMMSS>_<ms>.jsonl
+        log.rename(old)
+        line["episode_log"] = str(old.resolve())
+    (yesterday / "plan_235900.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     plan_log.unlink()
     assert [(t["kind"], t["controller"]) for t in monitor.trials()] == [("return", "es"), ("return", "none"),
                                                                        ("watch", "mbrl")]
     assert len(monitor.trials(since="all")) == 4
+
+
+def test_step_files_from_shift_and_day_folders(tmp_path, monkeypatch):
+    """Step records in time order from their names, across midnight: a day folder's (before 12-06) and a shift's."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    for path in ("2026-12-03_S5/step_235950.json", "2027-01-10_mbrl/steps/step_20270110_235950.json",
+                 "2027-01-10_mbrl/steps/step_20270111_000010.json", "2027-01-10_mbrl/steps/step_20270111_000010.npz"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("{}")
+    assert [(f"{t:%Y-%m-%d %H:%M:%S}", f.name) for t, f in monitor._step_files(datetime.datetime(2026, 12, 3))] == [
+        ("2026-12-03 23:59:50", "step_235950.json"), ("2027-01-10 23:59:50", "step_20270110_235950.json"),
+        ("2027-01-11 00:00:10", "step_20270111_000010.json")]
+    assert len(monitor._step_files(datetime.datetime(2027, 1, 11))) == 1
 
 
 def test_running_trial_and_status(monkeypatch, tmp_path):
@@ -136,8 +156,9 @@ def test_latest_step_and_health(replay, monkeypatch):
     session.step(background, 1100.0, seconds=19, drop_s=2.0)
     fig = monitor.latest_step()
     assert fig is not None and "step_" in fig._suptitle.get_text()
-    newest = sorted(session.DATA.glob("*_S5/step_*.json"))[-1]
-    saving = newest.with_name("step_235959.json")            # a later step still being saved: its .npz still empty
+    newest = sorted(session.DATA.glob("*/steps/step_*.json"))[-1]
+    saving = newest.with_name(f"step_{datetime.date.today():%Y%m%d}_235959.json")   # a later step being saved: its
+                                                                                      # .npz still empty
     saving.write_text(newest.read_text())
     saving.with_suffix(".npz").write_bytes(b"")
     assert newest.name in monitor.latest_step()._suptitle.get_text()
