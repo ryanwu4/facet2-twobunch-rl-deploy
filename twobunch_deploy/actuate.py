@@ -282,6 +282,11 @@ def state() -> dict:
             "pending": [e for e in entries if e["state"] == "pending" and e["write"] not in ended]}
 
 
+def mover_setpoints() -> dict:
+    """Every mover axis's setpoint now, mm (read, armed or not)."""
+    return _read_kind("mover", list(pvs.MOVER_AXES))
+
+
 def last_write() -> dict | None:
     """This session's last completed write (its ledger entry), or None."""
     if _session is None:

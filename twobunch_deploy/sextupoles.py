@@ -1,0 +1,319 @@
+"""Sextupole-mover calibration and correction against the slice-BPM features (12-17; docs/sextupole_workflow_design.md
+sections 6, 7 and 10). The design, the response fit with a drift term, the action scaling, the damped bounded least
+squares and the Broyden update follow Yiheng Ye's response.py (slicebpm2027, 12-04 server copy), with his OK.
+
+Moves only through actuate.move_movers(); measures only through the `measure` function it is given (on the machine,
+one automatic slice scan), which returns {"features": {...}, "sdelta": {"wit": ..., "dri": ...}, "J": ..., "path":
+...}, the features in Yiheng's names (wit_a1_x, ..., off_yp) with their even / odd halves (_A, _B).
+
+The movers are driven in seven axes: the four S1 movers' x and y, S2EL_y, S2ER_y, and S2_opp_x, which moves S2EL_x
++h and S2ER_x -h together, so the sum of the two S2 x movers (BC20's R56) never changes (Ryan 12-14). An axis's
+coordinate is its net move from the arm point, in mm.
+
+  calibrate(measure, ...)   a two-level design of all seven axes about the present point, base scans every few runs,
+                            the response fitted with a drift linear in time; back to the start
+  correct(measure, R, ...)  measure, solve, move, measure, update R (Broyden), until every feature is within its
+                            tolerance of the target, confirmed by one more scan
+"""
+from __future__ import annotations
+
+import datetime
+import time
+
+import numpy as np
+
+from . import actuate, session
+
+AXES = {    # axis: {mover: mm of the mover per mm of the axis}
+    "S1EL_x": {"S1EL_x": 1.0}, "S1EL_y": {"S1EL_y": 1.0}, "S1ER_x": {"S1ER_x": 1.0}, "S1ER_y": {"S1ER_y": 1.0},
+    "S2EL_y": {"S2EL_y": 1.0}, "S2ER_y": {"S2ER_y": 1.0}, "S2_opp_x": {"S2EL_x": 1.0, "S2ER_x": -1.0},
+}
+STEPS = {"S1EL_x": 0.5, "S1EL_y": 0.5, "S1ER_x": 0.5, "S1ER_y": 0.5,       # calibration +-h, mm (Ryan 12-14)
+         "S2EL_y": 0.2, "S2ER_y": 0.2, "S2_opp_x": 0.2}
+PLANES = ("x", "xp", "y", "yp")
+FEATURES = [f"{b}_a1_{u}" for b in ("wit", "dri") for u in PLANES] + [f"off_{u}" for u in PLANES]
+# Tolerances: the slopes are dispersion (mm, mrad per unit energy deviation), the offsets drive - witness (um, urad);
+# Sergei's 20 um / 20 urad at the IP is 2 mm / 2 mrad of dispersion at the bunches' 1 % energy gap.
+TOLERANCE = {"a1_x": 2.0, "a1_xp": 2.0, "a1_y": 2.0, "a1_yp": 2.0, "off_x": 20.0, "off_xp": 20.0, "off_y": 20.0,
+             "off_yp": 20.0}
+NOISE_FACTOR = 2.5      # one scan's scatter / its split-half estimate, 12-04 repeat pairs (objective check 12-14)
+BETA = 0.7              # m: J's Twiss beta at IPWS1 (alpha 0), both planes
+DRIVE_WEIGHT = 0.7071   # the drive's slopes in amplitude: J weights the drive's action by 0.5 (objective check 12-14)
+LAMBDA = 1e-2           # damping of the least squares, in units of each axis's calibration step
+MAX_SCANS = 10          # a correction's scans before it stops, the confirmation included
+
+
+def design(n_runs: int, n_axes: int = len(AXES)) -> np.ndarray:
+    """(n_runs, n_axes) of +-1: Sylvester Hadamard for 8 or 16 runs (16 = the 8-run design folded over, so two-axis
+    interactions don't alias onto the responses), Plackett-Burman for 12."""
+    if n_runs in (8, 16):
+        H = np.array([[1]])
+        while len(H) < 8:
+            H = np.block([[H, H], [H, -H]])
+        D = H[:, 1:n_axes + 1]
+        return D if n_runs == 8 else np.vstack([D, -D])
+    if n_runs == 12:
+        row = np.array([1, 1, -1, 1, 1, 1, -1, -1, -1, 1, -1])
+        return np.vstack([np.roll(row, k) for k in range(11)] + [-np.ones(11, int)])[:, :n_axes]
+    raise ValueError("n_runs: 8, 12 or 16")
+
+
+def movers(x: dict) -> dict:
+    """The mover moves (mm, from the arm point) of axis coordinates `x`."""
+    out = {}
+    for axis, value in x.items():
+        for mover, k in AXES[axis].items():
+            out[mover] = out.get(mover, 0.0) + k * value
+    return out
+
+
+def where() -> dict:
+    """The axis coordinates of the movers' net move this session (S2_opp_x from the S2 x movers' difference)."""
+    net = actuate.state()["net"].get("mover", {})
+    x = {a: net.get(a, 0.0) for a in AXES if a != "S2_opp_x"}
+    x["S2_opp_x"] = (net.get("S2EL_x", 0.0) - net.get("S2ER_x", 0.0)) / 2
+    return x
+
+
+def go_to(x: dict) -> list[dict]:
+    """Move the movers to axis coordinates `x` (axes not given stay), in equal writes of at most the session's step on
+    every mover. Returns the ledger entries."""
+    target = movers({**where(), **x})
+    net = actuate.state()["net"].get("mover", {})
+    delta = {m: target[m] - net.get(m, 0.0) for m in target if abs(target[m] - net.get(m, 0.0)) > 1e-9}
+    if not delta:
+        return []
+    step = actuate.state()["write"]["mover"]["step"]
+    n = int(np.ceil(max(abs(d) for d in delta.values()) / step - 1e-9))
+    return [actuate.move_movers({m: d / n for m, d in delta.items()}) for _ in range(n)]
+
+
+def scale(sdelta: dict) -> np.ndarray:
+    """Per feature, the factor that turns it into sqrt(beam action) (um urad)^0.5, as J prices it: a slope times the
+    bunch's rms energy deviation is its spread across the bunch (um or urad), an offset is one already; times
+    sqrt(1 / 2 beta) for positions and sqrt(beta / 2) for angles; the drive's slopes times DRIVE_WEIGHT."""
+    w = {"x": 1 / (2 * BETA), "y": 1 / (2 * BETA), "xp": BETA / 2, "yp": BETA / 2}
+    out = []
+    for f in FEATURES:
+        bunch, u = f.split("_")[0], f.split("_")[-1]
+        amplitude = 1e3 * sdelta[bunch] if "_a1_" in f else 1.0
+        out.append((DRIVE_WEIGHT if bunch == "dri" else 1.0) * amplitude * np.sqrt(w[u]))
+    return np.array(out)
+
+
+def tolerance(noise: np.ndarray) -> np.ndarray:
+    """Per feature, the larger of its TOLERANCE and twice its scan-to-scan noise: closer than that can't be told."""
+    return np.maximum([TOLERANCE["_".join(f.split("_")[-2:])] for f in FEATURES], 2 * noise)
+
+
+def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: int = 4,
+              limit_mm: float | None = None) -> dict:
+    """Measure the response of the features to the seven axes about the present point. Two base scans, then the design
+    rows (+-steps on every axis at once) with a base scan after every `base_every` rows, then two base scans; then back
+    to the start. An axis whose levels would pass the movers' absolute limit has its centre shifted by just enough (the
+    full step kept), and the shift is undone with the rest. Fits each feature as intercept + R x + drift t over all
+    scans. Needs a session armed with movers. Returns and saves the calibration."""
+    steps = {**STEPS, **(steps or {})}
+    limit = limit_mm if limit_mm is not None else actuate.state()["write"]["mover"]["absolute"]
+    start = where()
+    absolute = actuate.mover_setpoints()
+    centre = dict(start)
+    for axis, h in steps.items():
+        for mover, k in AXES[axis].items():
+            for level in (-h, h):
+                over = abs(absolute[mover] + k * level) - (limit - 0.02)
+                if over > 0:
+                    centre[axis] -= np.sign(absolute[mover] + k * level) * k * over
+    net = actuate.state()["net"].get("mover", {})
+    budget = actuate.state()["write"]["mover"]["budget"]
+    for axis, h in steps.items():
+        for mover, k in AXES[axis].items():
+            for level in (-h, h):
+                position = absolute[mover] + k * (centre[axis] - start[axis] + level)
+                moved = net.get(mover, 0.0) + k * (centre[axis] - start[axis] + level)
+                if abs(position) > limit + 1e-9 or abs(moved) > budget + 1e-9:
+                    raise ValueError(f"{axis} +-{h} mm doesn't fit: {mover} would reach {position:+.3f} mm "
+                                     f"(limit +-{limit}) or move {moved:+.3f} mm from the arm point (budget "
+                                     f"+-{budget}); a smaller step for it")
+    shifted = {a: centre[a] - start[a] for a in AXES if abs(centre[a] - start[a]) > 1e-9}
+    if shifted:
+        print("centre shifted from the limits: " + ", ".join(f"{a} {d:+.3f} mm" for a, d in shifted.items()))
+    D = design(runs)
+    points = [("base", None)] * 2
+    for i, row in enumerate(D):
+        points.append(("design", row))
+        if (i + 1) % base_every == 0 and i + 1 < len(D):
+            points.append(("base", None))
+    points += [("base", None)] * 2
+    print(f"calibration: {len(points)} scans ({len(D)} design rows), steps "
+          + ", ".join(f"{a} {h}" for a, h in steps.items()))
+    rows, t0 = [], time.time()
+    for n, (kind, row) in enumerate(points, 1):
+        x = {a: centre[a] + (0.0 if row is None else row[j] * steps[a]) for j, a in enumerate(AXES)}
+        go_to(x)
+        m = measure()
+        rows.append({"kind": kind, "t": time.time() - t0, "x": x, **m})
+        print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}")
+    go_to(start)
+    cal = fit(rows, list(AXES), centre)
+    cal["start"], cal["centre"], cal["steps"], cal["runs"] = start, centre, steps, runs
+    cal["path"] = str(session.save_record("slice", "calibration", cal))
+    print(report(cal))
+    return cal
+
+
+def fit(rows: list[dict], axes: list[str], centre: dict) -> dict:
+    """Per feature, least squares f = c + R (x - centre) + drift t over the scans `rows`. The noise is the base scans'
+    scatter about the fit when there are at least four, else NOISE_FACTOR times the pooled split-half estimate."""
+    X = np.array([[r["x"][a] - centre[a] for a in axes] for r in rows])
+    t = np.array([r["t"] for r in rows]) / 3600
+    A = np.column_stack([np.ones(len(rows)), X, t])
+    Y = np.array([[r["features"][f] for f in FEATURES] for r in rows])
+    if len(rows) <= A.shape[1]:
+        raise ValueError(f"{len(rows)} scans for {A.shape[1]} unknowns per feature")
+    B, *_ = np.linalg.lstsq(A, Y, rcond=None)
+    resid = Y - A @ B
+    split = np.array([np.sqrt(np.mean([(r["features"][f + "_A"] - r["features"][f + "_B"]) ** 2 for r in rows])) / 2
+                      for f in FEATURES])
+    base = [i for i, r in enumerate(rows) if r["kind"] == "base"]
+    noise = (np.sqrt((resid[base] ** 2).sum(0) / max(len(base) - 1, 1)) if len(base) >= 4 else NOISE_FACTOR * split)
+    se = np.sqrt(np.outer(np.diag(np.linalg.pinv(A.T @ A)), (resid ** 2).sum(0) / (len(rows) - A.shape[1])))
+    sdelta = {b: float(np.mean([r["sdelta"][b] for r in rows])) for b in ("wit", "dri")}
+    return {"time": datetime.datetime.now().isoformat(timespec="seconds"), "axes": axes, "features": FEATURES,
+            "R": B[1:1 + len(axes)].T.tolist(), "se": se[1:1 + len(axes)].T.tolist(), "c0": B[0].tolist(),
+            "drift_per_h": B[-1].tolist(), "noise": noise.tolist(), "split_half": split.tolist(), "sdelta": sdelta,
+            "scans": [{"kind": r["kind"], "t": r["t"], "x": r["x"], "path": r.get("path"), "J": r["J"]} for r in rows]}
+
+
+def report(cal: dict) -> str:
+    """The calibration's conditioning in noise units per step: singular values, near-parallel axes, weak axes, and the
+    features the fit explains poorly."""
+    R, noise = np.array(cal["R"]), np.array(cal["noise"])
+    steps = np.array([cal["steps"][a] for a in cal["axes"]])
+    A = R / np.maximum(noise, 1e-30)[:, None] * steps[None, :]
+    sv = np.linalg.svd(A, compute_uv=False)
+    unit = A / np.maximum(np.linalg.norm(A, axis=0), 1e-30)
+    cos = unit.T @ unit
+    pairs = [f"{cal['axes'][i]}/{cal['axes'][j]} {cos[i, j]:+.2f}" for i in range(len(steps))
+             for j in range(i + 1, len(steps)) if abs(cos[i, j]) > 0.95]
+    weak = [f"{a} {v:.1f}" for a, v in zip(cal["axes"], np.abs(A).max(0)) if v < 5]
+    return "\n".join([
+        "singular values (noise units per step): " + " ".join(f"{v:.1f}" for v in sv),
+        "near-parallel axes: " + (", ".join(pairs) or "none"),
+        "weak axes (largest effect per step < 5 noise): " + (", ".join(weak) or "none"),
+        "noise per scan: " + ", ".join(f"{f} {n:.3g}" for f, n in zip(FEATURES, noise))])
+
+
+def solve(R: np.ndarray, f: np.ndarray, target: np.ndarray, weight: np.ndarray, x: np.ndarray, lo: np.ndarray,
+          hi: np.ndarray, trust: float, span: np.ndarray, lam: float = LAMBDA) -> np.ndarray:
+    """dx minimising ||weight (f - target + R dx)||^2 + lam ||dx / span||^2 with |dx| <= trust and lo <= x + dx
+    <= hi (Yiheng's correction_step)."""
+    from scipy.optimize import lsq_linear
+
+    A = np.vstack([weight[:, None] * R, np.sqrt(lam) * np.diag(1 / span)])
+    b = np.concatenate([-weight * (f - target), np.zeros(len(x))])
+    low = np.minimum(np.maximum(lo - x, -trust), 0.0)
+    high = np.maximum(np.minimum(hi - x, trust), 0.0)
+    return lsq_linear(A, b, bounds=(low, high + 1e-15)).x
+
+
+def broyden(R: np.ndarray, dx: np.ndarray, df: np.ndarray) -> np.ndarray:
+    """Rank-one update so that R dx = df (Broyden's good update); unchanged for a move under 1 um."""
+    n = float(dx @ dx)
+    return R if n < 1e-6 else R + np.outer(df - R @ dx, dx) / n
+
+
+def correct(measure, R, noise, target: dict | None = None, approve: bool = True, gain: float = 1.0,
+            max_scans: int = MAX_SCANS, axes: list[str] | None = None) -> dict:
+    """Drive the features to `target` ({feature: value}; default 0 for all) with the response R (features x axes,
+    per mm) and per-feature scan noise: measure; until every feature is within tolerance() of its target: solve within
+    the session's limits and one write per axis, move (each move asked y/N first if `approve`), measure, update R by
+    Broyden; a move that made the weighted miss worse than its noise allows goes back to the best point (no scan: its
+    value is known) and damps the next. A scan with every feature inside is confirmed by one more: done if the mean of
+    the two is inside (one scan's noise alone leaves some feature outside 2 sigma often). It also stops at the noise
+    floor (the next move would change no feature by more than its noise: it would chase noise) and at `max_scans`.
+    Returns the history, also saved."""
+    axes = axes or list(AXES)
+    R, noise = np.array(R, float), np.asarray(noise, float)
+    tgt = np.array([(target or {}).get(f, 0.0) for f in FEATURES])
+    tol = tolerance(noise)
+    limits = actuate.state()["write"]["mover"]
+    lo, hi = _bounds(axes, limits)
+    span = np.array([STEPS[a] for a in axes])
+    lam, history = LAMBDA, []
+
+    def scan(note):
+        m = measure()
+        f = np.array([m["features"][k] for k in FEATURES])
+        w = scale(m["sdelta"])
+        miss = float(np.sum((w * (f - tgt)) ** 2))
+        history.append({"note": note, "x": where(), "miss": miss, "J": m["J"], "path": m.get("path"),
+                        "features": dict(zip(FEATURES, f.tolist()))})
+        inside = np.abs(f - tgt) <= tol
+        print(f"{note}: miss {miss:.0f}, J {m['J']:.0f}, inside {int(inside.sum())}/{len(FEATURES)}")
+        return f, w, miss, bool(inside.all())
+
+    f, w, miss, inside = scan("start")
+    best, done, stop = (miss, where(), f), False, "the scan limit"
+    while len(history) < max_scans:
+        if inside:
+            f2, w, _, _ = scan("confirm")
+            mean = (f + f2) / 2
+            if np.all(np.abs(mean - tgt) <= tol):
+                f, done, stop = mean, True, "within tolerance (mean of two scans)"
+                break
+            f, miss = f2, float(np.sum((w * (f2 - tgt)) ** 2))
+            if len(history) >= max_scans:
+                break
+        floor = float(np.sum((w * noise) ** 2))         # the weighted miss one scan's noise gives at the target
+        if miss <= 2 * floor:
+            stop = f"the noise floor (miss {miss:.0f}, noise alone {floor:.0f}): more moves would chase noise"
+            break
+        x = np.array([where()[a] for a in axes])
+        dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], span, lam)
+        if np.all(np.abs(R @ dx) < noise):
+            stop = "the noise floor: the next move would change no feature by more than its noise"
+            break
+        if np.max(np.abs(dx)) < 1e-3:
+            stop = "the solver moves nothing (limits or damping)"
+            break
+        print("move: " + ", ".join(f"{a} {d:+.3f}" for a, d in zip(axes, dx) if abs(d) >= 1e-4) + " mm")
+        if approve and input("apply? y/N ").strip().lower() != "y":
+            stop = "declined"
+            break
+        go_to({a: x[i] + dx[i] for i, a in enumerate(axes)})
+        f_new, w, miss_new, inside = scan(f"move {len(history)}")
+        R = broyden(R, dx, f_new - f)
+        noise_miss = float(np.sqrt(4 * np.sum((w * (f - tgt) * w * noise) ** 2) + 2 * np.sum((w * noise) ** 4)))
+        if miss_new > best[0] + 2 * noise_miss:
+            print(f"worse ({miss_new:.0f} after {best[0]:.0f}): back to the best point")
+            go_to(best[1])
+            f, miss = best[2], best[0]
+            inside, lam = False, 4 * lam
+        else:
+            f, miss, lam = f_new, miss_new, max(lam / 3, 1e-4)
+            if miss < best[0]:
+                best = (miss, where(), f)
+    print(f"stopped: {stop}")
+    out = {"target": dict(zip(FEATURES, tgt.tolist())), "tolerance": dict(zip(FEATURES, tol.tolist())),
+           "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "R_after": R.tolist(),
+           "history": history}
+    out["path"] = str(session.save_record("slice", "correction", out))
+    return out
+
+
+def _bounds(axes: list[str], limits: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Per axis, the range of its coordinate that keeps each mover it moves within the session's budget (net from the
+    arm point) and the absolute limit, the other axes staying where they are."""
+    absolute, net, here = actuate.mover_setpoints(), actuate.state()["net"].get("mover", {}), where()
+    lo, hi = [], []
+    for a in axes:
+        low, high = -np.inf, np.inf
+        for m, k in AXES[a].items():
+            for b_lo, b_hi in ((-limits["budget"] - net.get(m, 0.0), limits["budget"] - net.get(m, 0.0)),
+                               (-limits["absolute"] - absolute[m], limits["absolute"] - absolute[m])):
+                d1, d2 = sorted((b_lo / k, b_hi / k))         # k * d within [b_lo, b_hi]
+                low, high = max(low, d1), min(high, d2)
+        lo.append(here[a] + low + 1e-6)
+        hi.append(here[a] + high - 1e-6)
+    return np.array(lo), np.array(hi)
