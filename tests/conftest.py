@@ -110,6 +110,9 @@ BEAM_STAND_IN = {name: 200.0 + i for i, name in enumerate(pvs.BEAM)}
 # The slow PVs read before each capture: the movers come first, so their pot readbacks (odd places) are 0.1, 0.3, ...,
 # 1.5 mm, some inside the trained +-0.75 mm and some outside.
 SLOW_STAND_IN = {name: round(0.1 * i, 3) for i, name in enumerate(pvs.SLOW)}
+# The slice scans' PVs (12-17), which the slice scans' own soft IOC (slice_ioc.py) serves for their tests: here a constant
+# each, so check_pvs() finds every PV in pvs.READ.
+SLICE_STAND_IN = {name: 0.0 for name in pvs.SLICE_READ}
 
 
 def shot_values(daq_names: dict) -> dict:

@@ -1,8 +1,8 @@
 """Channel Access server for the offline tests: serves DAQ frames as the DTOTR2 camera PV, the camera readbacks,
 the DAQ's TCAV amplitude and phase readbacks of each frame's shot, the L1 readbacks and phase setpoints and the
 bunch-length signals of each frame's shot (conftest.PER_SHOT), the other L1 and L2 PVs (conftest.constant_values),
-stand-ins for the drift, beam and slow PVs (conftest.DRIFT_STAND_IN, BEAM_STAND_IN, SLOW_STAND_IN) and the magnets
-(conftest.magnet_values).
+stand-ins for the drift, beam, slow and slice-scan PVs (conftest.DRIFT_STAND_IN, BEAM_STAND_IN, SLOW_STAND_IN,
+SLICE_STAND_IN) and the magnets (conftest.magnet_values).
 
     python tests/soft_ioc.py <DAQ h5 file> <first> <last>
 
@@ -25,8 +25,8 @@ import numpy as np
 from caproto import ChannelDouble, ChannelEnum, ChannelInteger, ChannelString, ChannelType
 from caproto.server import PVGroup, pvproperty, run
 
-from conftest import (BEAM_STAND_IN, DRIFT_STAND_IN, MODES, PER_SHOT, SLOW_STAND_IN, constant_values, magnet_values,
-                      per_shot_values, tcav_readbacks)
+from conftest import (BEAM_STAND_IN, DRIFT_STAND_IN, MODES, PER_SHOT, SLICE_STAND_IN, SLOW_STAND_IN, constant_values,
+                      magnet_values, per_shot_values, tcav_readbacks)
 from twobunch_deploy import pvs, screen
 
 path, first, last = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -65,6 +65,8 @@ def readback(key):
 
 
 settings = {name: readback(name.rsplit(":", 1)[1]) for name in pvs.CAMERA_SETTINGS}
+# the slice scans' PVs no other stand-in serves, a constant each (their own tests use slice_ioc.py)
+phases.update({name: ChannelDouble(value=value) for name, value in SLICE_STAND_IN.items() if name not in phases})
 
 
 class Camera(PVGroup):
