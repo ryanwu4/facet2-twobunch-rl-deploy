@@ -20,7 +20,8 @@ from twobunch_deploy import pvs
 service = SharedPV(nt=NTScalar("d"), initial=0.0)
 magnets = SharedPV(nt=NTScalar("d"), initial=0.0)
 SUPPLIES = {service_name: (bdes, bact) for bdes, bact, service_name in pvs.STRENGTHS.values()}
-BACT_ERROR = 0.2        # kG: the stand-in BACT lands this far from the BDES, inside actuate.STRENGTH_TOL
+BACT_LAG = 0.3          # kG: the stand-in BACT keeps its offset from BDES (S2ER read -2995.5 at -3000 on 12-14) and
+                        # lands this much short of the change
 
 
 @service.rpc
@@ -49,8 +50,9 @@ def trim(pv, op):
         return
     for name, value in zip(names, values):
         bdes, bact = SUPPLIES[name]
+        change = value - epics.caget(bdes)
         epics.caput(bdes, value, wait=True)
-        epics.caput(bact, value + BACT_ERROR, wait=True)
+        epics.caput(bact, epics.caget(bact) + change - BACT_LAG * (1 if change > 0 else -1), wait=True)
     op.done(NTScalar("d").wrap(len(names)))
 
 

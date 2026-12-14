@@ -242,3 +242,18 @@ def test_strength_design_is_free_of_two_magnet_aliasing():
     D = sextupoles.design(8, 4)
     inter = np.array([D[:, i] * D[:, j] for i in range(4) for j in range(i + 1, 4)]).T
     assert np.all(D.T @ D == 8 * np.eye(4)) and np.all(D.T @ inter == 0)
+
+
+def test_verdict_at_the_target_is_rarely_a_miss():
+    """At the target, with the target itself the mean of two scans: the mean of two scans is "within" in nearly every
+    case (12 features at 3 sigma of the comparison), and almost never asks for a move."""
+    rng = np.random.default_rng(0)
+    noise, w = NOISE, np.ones(len(NOISE))
+    counts = {"within": 0, "floor": 0, "move": 0}
+    for _ in range(2000):
+        target = rng.normal(0, NOISE / np.sqrt(2))                  # the reference's own noise
+        scans = [rng.normal(0, NOISE) for _ in range(2)]
+        counts[sextupoles.verdict(scans, target, noise, w, target_scans=2)] += 1
+    assert counts["within"] / 2000 > 0.9 and counts["move"] / 2000 < 0.02
+    far = [np.full(len(NOISE), 10.0) * NOISE]
+    assert sextupoles.verdict(far, np.zeros(len(NOISE)), noise, w) == "move"

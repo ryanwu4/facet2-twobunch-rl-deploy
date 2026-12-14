@@ -110,9 +110,27 @@ def scale(sdelta: dict) -> np.ndarray:
     return np.array(out)
 
 
-def tolerance(noise: np.ndarray) -> np.ndarray:
-    """Per feature, the larger of its TOLERANCE and twice its scan-to-scan noise: closer than that can't be told."""
-    return np.maximum([TOLERANCE["_".join(f.split("_")[-2:])] for f in FEATURES], 2 * noise)
+def tolerance(noise: np.ndarray, n: int = 1, target_scans: int | None = None) -> np.ndarray:
+    """Per feature, the larger of its TOLERANCE and 3 sigma of the comparison: the mean of `n` scans against a target
+    that is itself the mean of `target_scans` scans (None: exact). Closer than that can't be told; at 2 sigma, twelve
+    features at the target would leave one outside about half the time (the RL gate's simulation, 12-14)."""
+    sigma = np.asarray(noise) * np.sqrt(1 / n + (0 if target_scans is None else 1 / target_scans))
+    return np.maximum([TOLERANCE["_".join(f.split("_")[-2:])] for f in FEATURES], 3 * sigma)
+
+
+def verdict(scans: list, target: np.ndarray, noise: np.ndarray, weight: np.ndarray,
+            target_scans: int | None = None) -> str:
+    """Judge the scans taken at the present point (feature arrays): "within" if their mean is within tolerance() of the
+    target for every feature; "floor" if its weighted miss is no more than twice what noise alone gives there (another
+    move would chase noise); else "move"."""
+    n = len(scans)
+    mean = np.mean(scans, axis=0)
+    if np.all(np.abs(mean - target) <= tolerance(noise, n, target_scans)):
+        return "within"
+    sigma = np.asarray(noise) * np.sqrt(1 / n + (0 if target_scans is None else 1 / target_scans))
+    if np.sum((weight * (mean - target)) ** 2) <= 2 * np.sum((weight * sigma) ** 2):
+        return "floor"
+    return "move"
 
 
 def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: int = 4,
@@ -256,19 +274,18 @@ def broyden(R: np.ndarray, dx: np.ndarray, df: np.ndarray) -> np.ndarray:
 
 
 def correct(measure, R, noise, target: dict | None = None, approve: bool = True, gain: float = 1.0,
-            max_scans: int = MAX_SCANS, axes: list[str] | None = None) -> dict:
-    """Drive the features to `target` ({feature: value}; default 0 for all) with the response R (features x axes,
-    per mm) and per-feature scan noise: measure; until every feature is within tolerance() of its target: solve within
-    the session's limits and one write per axis, move (each move asked y/N first if `approve`), measure, update R by
-    Broyden; a move that made the weighted miss worse than its noise allows goes back to the best point (no scan: its
-    value is known) and damps the next. A scan with every feature inside is confirmed by one more: done if the mean of
-    the two is inside (one scan's noise alone leaves some feature outside 2 sigma often). It also stops at the noise
-    floor (the next move would change no feature by more than its noise: it would chase noise) and at `max_scans`.
-    Returns the history, also saved."""
+            max_scans: int = MAX_SCANS, axes: list[str] | None = None, target_scans: int | None = None) -> dict:
+    """Drive the features to `target` ({feature: value}; default 0 for all, exact; `target_scans`: the number of scans
+    it is the mean of, so its own noise counts) with the response R (features x axes, per mm) and per-feature scan
+    noise. After each scan, verdict() on the scans at the present point: "within" ends it once the mean of two scans is
+    within tolerance (a single inside scan is confirmed by a second); "floor" takes a second scan at the same point
+    (no move), and ends it if the two still sit at the noise floor; "move" solves from the mean within the session's
+    limits and one write per axis, moves (each move asked y/N first if `approve`), and updates R by Broyden. A move
+    that made the weighted miss worse than its noise allows goes back to the best point (no scan: its value is known)
+    and damps the next. It also stops at `max_scans`. Returns the history, also saved."""
     axes = axes or list(AXES)
     R, noise = np.array(R, float), np.asarray(noise, float)
     tgt = np.array([(target or {}).get(f, 0.0) for f in FEATURES])
-    tol = tolerance(noise)
     limits = actuate.state()["write"]["mover"]
     lo, hi = _bounds(axes, limits)
     span = np.array([STEPS[a] for a in axes])
@@ -281,26 +298,26 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
         miss = float(np.sum((w * (f - tgt)) ** 2))
         history.append({"note": note, "x": where(), "miss": miss, "J": m["J"], "path": m.get("path"),
                         "features": dict(zip(FEATURES, f.tolist()))})
-        inside = np.abs(f - tgt) <= tol
+        inside = np.abs(f - tgt) <= tolerance(noise, 1, target_scans)
         print(f"{note}: miss {miss:.0f}, J {m['J']:.0f}, inside {int(inside.sum())}/{len(FEATURES)}")
-        return f, w, miss, bool(inside.all())
+        return f, w, miss
 
-    f, w, miss, inside = scan("start")
+    f, w, miss = scan("start")
+    here = [f]                                      # the scans at the present point, since the last move
     best, done, stop = (miss, where(), f), False, "the scan limit"
     while len(history) < max_scans:
-        if inside:
-            f2, w, _, _ = scan("confirm")
-            mean = (f + f2) / 2
-            if np.all(np.abs(mean - tgt) <= tol):
-                f, done, stop = mean, True, "within tolerance (mean of two scans)"
-                break
-            f, miss = f2, float(np.sum((w * (f2 - tgt)) ** 2))
-            if len(history) >= max_scans:
-                break
-        floor = float(np.sum((w * noise) ** 2))         # the weighted miss one scan's noise gives at the target
-        if miss <= 2 * floor:
-            stop = f"the noise floor (miss {miss:.0f}, noise alone {floor:.0f}): more moves would chase noise"
+        v = verdict(here, tgt, noise, w, target_scans)
+        if v != "move" and len(here) < 2:           # one scan isn't enough to stop on: another at the same point
+            f2, w, _ = scan("again")
+            here.append(f2)
+            continue
+        if v == "within":
+            done, stop = True, f"within tolerance (mean of {len(here)} scans)"
             break
+        if v == "floor":
+            stop = f"the noise floor (mean of {len(here)} scans): another move would chase noise"
+            break
+        f = np.mean(here, axis=0)
         x = np.array([where()[a] for a in axes])
         dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], span, lam)
         if np.all(np.abs(R @ dx) < noise):
@@ -314,19 +331,19 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             stop = "declined"
             break
         go_to({a: x[i] + dx[i] for i, a in enumerate(axes)})
-        f_new, w, miss_new, inside = scan(f"move {len(history)}")
+        f_new, w, miss_new = scan(f"move {len(history)}")
         R = broyden(R, dx, f_new - f)
         noise_miss = float(np.sqrt(4 * np.sum((w * (f - tgt) * w * noise) ** 2) + 2 * np.sum((w * noise) ** 4)))
         if miss_new > best[0] + 2 * noise_miss:
             print(f"worse ({miss_new:.0f} after {best[0]:.0f}): back to the best point")
             go_to(best[1])
-            f, miss = best[2], best[0]
-            inside, lam = False, 4 * lam
+            here, lam = [best[2]], 4 * lam
         else:
-            f, miss, lam = f_new, miss_new, max(lam / 3, 1e-4)
-            if miss < best[0]:
-                best = (miss, where(), f)
+            here, lam = [f_new], max(lam / 3, 1e-4)
+            if miss_new < best[0]:
+                best = (miss_new, where(), f_new)
     print(f"stopped: {stop}")
+    tol = tolerance(noise, 2, target_scans)
     out = {"target": dict(zip(FEATURES, tgt.tolist())), "tolerance": dict(zip(FEATURES, tol.tolist())),
            "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "R_after": R.tolist(),
            "history": history}
@@ -385,7 +402,7 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             bases.append(measure())
             reference = {f: float(np.mean([b["features"][f] for b in bases[-2:]])) for f in FEATURES}
             go_to({a: home[a] + d for a, d in detune.items()})
-            out = correct(measure, methods[method], noise, target=reference,
+            out = correct(measure, methods[method], noise, target=reference, target_scans=2,
                           approve=approve_first and method not in approved)
             approved.add(method)
             last = out["history"][-1]
@@ -471,7 +488,12 @@ def write_test(axis: str = "S2EL_y", size: float = 0.15) -> list[dict]:
     here, mover = where()[axis], next(iter(AXES[axis]))
     pot0 = actuate._pots([mover])[mover]
     out = go_to({axis: here + size})
-    moved = actuate._pots([mover])[mover] - pot0
+    end = time.time() + 10                          # the pot may still be closing the last 0.1 mm
+    while True:
+        moved = actuate._pots([mover])[mover] - pot0
+        if abs(moved - size * AXES[axis][mover]) <= 0.02 or time.time() > end:
+            break
+        time.sleep(0.2)
     out += go_to({axis: here})
     if abs(moved - size * AXES[axis][mover]) > actuate.MOVER_TOL / 2:
         raise actuate.NotArrived(f"write test: {mover}'s pot moved {moved:+.3f} mm for a {size:+.3f} mm setpoint "
