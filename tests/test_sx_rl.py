@@ -10,8 +10,8 @@ from twobunch_deploy import sextupoles, sx_rl
 POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7"]     # the Kalman step alone; with the trained network m7
 
 
-def episodes(policy):
-    return json.loads((sx_rl.POLICIES / policy / "reference.json").read_text())["episodes"]
+def episodes(policy, prior=""):
+    return json.loads((sx_rl.POLICIES / policy / f"reference{prior}.json").read_text())["episodes"]
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -21,10 +21,11 @@ def test_manifest_matches_the_deploy_module(policy):
     assert np.allclose(m["weights"], sextupoles.scale({"wit": 0.0033, "dri": 0.0072}))
 
 
+@pytest.mark.parametrize("prior", ["", "_gridprior"])         # the picked state's model; R_model None (grid prior)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("k", range(6))
-def test_replays_the_reference(policy, k):
-    ep = episodes(policy)[k]
+def test_replays_the_reference(policy, k, prior):
+    ep = episodes(policy, prior)[k]
     p = sx_rl.Proposer(policy, ep["R_model"], ep["noise"])
     steps, proposals = [], 0
     for c in ep["calls"]:

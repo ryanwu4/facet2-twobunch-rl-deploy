@@ -10,7 +10,9 @@ tests/test_sx_rl.py replays them). numpy only, no PV access.
 
 In correct()'s loop, everything else stays: the verdicts, the revert to the best point, the scan limit, the bounds.
 
-    p = Proposer(name, R_model, noise)    # R_model: features x axes per mm (sextupoles.FEATURES x AXES); noise (12,)
+    p = Proposer(name, R_model, noise)    # R_model: features x axes per mm (sextupoles.FEATURES x AXES), or None for
+                                          # the grid's median response with the grid's spread added to the prior (no
+                                          # state pick; as good in the sim, 12-14); noise (12,): cal["noise"]
     p.start(f, target)                    # after the start scan
     p.again()                             # after a second scan at the same point
     dx = p.propose(f, x, lo, hi, w)       # f: the mean of the scans at the present point; x, lo, hi: where() and
@@ -46,6 +48,10 @@ class Proposer:
         self.lam0 = self.marquardt or m["lambda"]
         self.sig = np.asarray(noise, float)
         self.tol = np.maximum(np.array(m["tolerance_floor"], float), 3 * self.sig)     # tolerance(noise, 2, 2)
+        self.extra = None
+        if R_model is None:                                        # no state pick: the response library grid's median
+            with np.load(folder / "grid_prior.npz") as g:          # columns, their spread over the grid added
+                R_model, self.extra = g["R"], g["cov"]
         self.Rm = np.array(R_model, float)
         self.nf, self.na = self.Rm.shape
 
@@ -58,6 +64,8 @@ class Proposer:
         self.S = np.zeros((self.na, self.nf, self.na, self.nf))
         for j, c in enumerate(self.theta):
             self.S[j, :, j, :] = a[j] ** 2 * np.outer(c, c) + (b[j] ** 2 * (c @ c) + self.kal["tau"] ** 2) * np.eye(self.nf)
+            if self.extra is not None:
+                self.S[j, :, j, :] += self.extra[j] / np.outer(self.sig, self.sig)
         self.lam = self.lam0
         self.hist = np.zeros((self.manifest["history"], self.na + self.nf))
         self.scans, self.reverted, self.two = 1, 0.0, 0.0
