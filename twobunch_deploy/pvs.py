@@ -268,9 +268,10 @@ MULTIKNOB_SERVICE = "MKB:VAL"
 MULTIKNOB = "l2_phase"                  # its name as ops pass it to the wrapper, which sends it as is (Zack, 11-06)
 MULTIKNOB_MOVES = ["LI12:SBST:1:PDES", "LI13:SBST:1:PDES", "LI14:SBST:1:PDES"]
 # Per kind: the largest single write at a step setting of 1 (one policy action, deg) and the default net move allowed
-# per armed session (deg; the first sessions', 11-06 plan). arm() takes the session's budget and step setting: the
-# largest write is then the step here times the setting, which stays within STEP_SCALE (the trained range; 11-26).
-WRITE = {"L1": {"step": 0.25, "budget": 1.0}, "L2": {"step": 0.3, "budget": 1.5}}
+# per armed session (deg): the trained maximum, 3 / 4 deg, the holds' budget on 12-03/04, "safe and comfortable"
+# (Ryan 12-14; 1 / 1.5 before). arm() takes the session's budget and step setting: the largest write is then the step
+# here times the setting, which stays within STEP_SCALE (the trained range; 11-26).
+WRITE = {"L1": {"step": 0.25, "budget": 3.0}, "L2": {"step": 0.3, "budget": 4.0}}
 STEP_SCALE = (0.3, 1.5)
 
 # Sextupole writes (12-17 design), made by actuate.py only. The movers: each axis's setpoint, which Zack's sextupole
