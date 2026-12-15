@@ -61,8 +61,7 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     assert [t["stop"] for t in trials] == ["the end of the schedule"] * n
     assert sorted(t["controller"] for t in trials) == sorted(plan.CONTROLLERS)
     detune = trials[0]["detune"]
-    assert abs(detune["L1"]) == plan.SLEW_DETUNE["L1"] and abs(detune["L2"]) == plan.SLEW_DETUNE["L2"]
-    assert np.sign(detune["L1"]) == -np.sign(detune["L2"])
+    assert detune == plan.SLEW_DETUNE and detune["L1"] > 0 > detune["L2"]      # L1 up, L2 down: the spacing grows
     assert [tuple(g) for g in trials[0]["schedule"]] == [("A", 2), ("B", 2), ("A", 2), ("B", 2)]
     assert set(advise._goals()) >= {"A", "B"}
     assert es.SETTINGS["decay_rate"] == 0.98                    # ES ran without decay, the setting put back
@@ -74,6 +73,9 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     with pytest.raises(RuntimeError, match="no length slew"):   # goals of one length (the fake readings): refused
         plan.slew(None, 1100.0, goals=("C", "D"), detune={"L1": 0.5, "L2": 0.6}, min_length_um=6.0)
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"].values())      # the detune undone before the refusal
+    advise._save_goals({**advise._goals(), "E": {**advise._goals()["B"], "bunch_spacing": 72e-6}})
+    with pytest.raises(RuntimeError, match="outside the policy's trained"):     # a goal where the bunches cross
+        plan.slew(None, 1100.0, goals=("A", "E"), record=False)
     for t in trials:
         log = [json.loads(line) for line in session.local(t["episode_log"]).read_text().splitlines()]
         assert log[0]["goal"] == "A" and [e["goal_change"] for e in log if "goal_change" in e] == ["B", "A", "B"]

@@ -35,8 +35,10 @@ DETUNE = {"L1": (0.25, 0.5), "L2": (0.375, 0.75)}   # deg: each block's size, dr
                                                     # controls scaled together; up to half the default budget, as
                                                     # training assumed), each control's sign at random (Ryan 12-01)
 PROPOSALS = 32                                      # per return trial, as in the deploy simulation (11-28)
-SLEW_DETUNE = {"L1": 0.65, "L2": 0.975}             # deg: goal B's detune from the arm point, the two controls of
-                                                    # opposite signs, which is drawn (Ryan 12-14; ~75-80 um of spacing)
+SLEW_DETUNE = {"L1": 0.65, "L2": -0.975}            # deg: goal B's detune from the arm point, the two controls of
+                                                    # opposite signs (Ryan 12-14; ~75-80 um of spacing), L1 up and L2
+                                                    # down: the other way shortens the spacing into the unreadable
+                                                    # region (12-03; the 12-14 rehearsal's goal B at 72 um)
 LENGTH_DETUNE = {"L1": 1.8, "L2": 2.4}              # deg: a detune along the direction that keeps the spacing (both
                                                     # controls the same way, 3 deg along (0.6, 0.8)): on 12-03/04 the
                                                     # drive read ~3.6 um shorter and the witness ~3.5 um longer per deg
@@ -87,7 +89,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
          cut_polarity: str = "+", controllers=CONTROLLERS, seed: int | None = None, record: bool = True,
          detune: dict | None = None, min_length_um: float | None = None) -> list[dict]:
     """One block of slew trials (Ryan 12-14). Needs an armed session at its arm point (net 0). Records goal A where
-    the beam is; detunes by SLEW_DETUNE (L1 and L2 of opposite signs, which way drawn), records goal B there and undoes;
+    the beam is; detunes by SLEW_DETUNE (L1 up, L2 down: the spacing grows), records goal B there and undoes;
     then for each of `controllers` in shuffled order: a valid step at A, use_goal(A, controller), run() through the
     schedule A, B, A, B (SLEW_PROPOSALS each), end_episode(), undo_all(). Returns the trials' plan-log lines.
 
@@ -97,14 +99,14 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     `detune` (deg, signed, as given) in place of SLEW_DETUNE, e.g. LENGTH_DETUNE for goals of one spacing and two
     lengths; with `min_length_um`, the block is refused after recording if the goals' lengths (the policy's second
     goal: the drive's sigma_z, the witness's for a witness policy) differ by less (Ryan 12-14: only if the difference
-    is reliable against the noise)."""
+    is reliable against the noise). The block is also refused if goal B's spacing is outside the policy's trained
+    range (the 12-14 rehearsal: a goal B at 72 um ran the MBRL slew into the beam alert)."""
     state = actuate.state()
     if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
     advise.end_episode()                                # the detune for goal B is a manual move
     rng = np.random.default_rng(seed)
-    sign = float(rng.choice([-1, 1]))
-    detune = dict(detune) if detune else {"L1": sign * SLEW_DETUNE["L1"], "L2": -sign * SLEW_DETUNE["L2"]}
+    detune = dict(detune or SLEW_DETUNE)
     order = [str(c) for c in rng.permutation(list(controllers))]
     block_id = datetime.datetime.now().isoformat(timespec="seconds")
     a, b = goals
@@ -125,6 +127,11 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     key = advise.policy().manifest["goals"][1]["key"]   # the policy's length goal: drive_sigma_z, or witness_sigma_z
     if key not in ga or key not in gb:
         raise RuntimeError(f"goals {a} and {b} have no {key}: record them with this policy (record=True, new names)")
+    lo, hi = advise.policy().manifest.get("envelope", {}).get("spacing_goal_m", (-np.inf, np.inf))
+    if not lo <= gb["bunch_spacing"] <= hi:             # below it the bunches cross and the beam reads unreadable
+        raise RuntimeError(f"goal {b}'s spacing, {1e6 * gb['bunch_spacing']:.1f} um, is outside the policy's trained "
+                           f"{1e6 * lo:.0f}-{1e6 * hi:.0f} um: no slew to it (record it the other way, detune=, with a "
+                           "new goal name)")
     length = 1e6 * (gb[key] - ga[key])
     print(f"slews between goals {a} and {b} with policy {advise.POLICY}: spacing "
           f"{1e6 * (gb['bunch_spacing'] - ga['bunch_spacing']):+.1f} um, {key} {length:+.1f} um from {a} to {b}; "
