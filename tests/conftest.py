@@ -116,8 +116,11 @@ DRIFT_STAND_IN = {name: 100.0 + i for i, name in enumerate(pvs.DRIFT)}
 # The beam PVs the same way: TEST_15668 has the toroids, BPMs and laser power, but not under their live BR names.
 BEAM_STAND_IN = {name: 200.0 + i for i, name in enumerate(pvs.BEAM)}
 # The slow PVs read once each step: the movers come first, so their pot readbacks (odd places) are 0.1, 0.3, ...,
-# 1.5 mm, some inside the trained +-0.75 mm and some outside.
+# 1.1 mm, some inside the trained +-0.75 mm and some outside; but S1ER's setpoints are -0.3 and -0.5 mm, pots 0.1 above:
+# at 1.2 and 1.4 its cams couldn't reach it (actuate.cam_margin).
 SLOW_STAND_IN = {name: round(0.1 * i, 3) for i, name in enumerate(pvs.SLOW)}
+for axis, v in (("S1ER_x", -0.3), ("S1ER_y", -0.5)):
+    SLOW_STAND_IN.update(zip(pvs.MOVER_AXES[axis], (v, round(v + 0.1, 3))))      # setpoint, pot
 # The slice scans' PVs (12-17), which the slice scans' own soft IOC (slice_ioc.py) serves for their tests: here a constant
 # each, so check_pvs() finds every PV in pvs.READ.
 SLICE_STAND_IN = {name: 0.0 for name in pvs.SLICE_READ}

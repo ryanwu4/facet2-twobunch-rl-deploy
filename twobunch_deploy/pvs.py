@@ -292,6 +292,23 @@ MOVER_AXES = {      # axis: (setpoint, pot readback), mm
     "S1ER_y": ("SIOC:SYS1:ML00:AO571", "SIOC:SYS1:ML00:AO573"),
 }
 S2_COMMON = ("S2EL_x", "S2ER_x")    # moved together they change BC20's R56: held fixed unless asked (Ryan 12-14)
+# The movers' cams (Zack 12-15): the GUI turns a mover's (x, y, roll) setpoint into three cam angles (sext_real2cams.m),
+# each an arcsine; when an argument leaves [-1, 1] the cams can't reach the point, and the GUI doesn't move that mover
+# and sets its "setpoint OK" flag to 0 (within ~0.35 s). x and y are the setpoints of MOVER_AXES, same origin. At roll 0
+# the cams reach |y| <= 1.588 mm and |x| + |y| <= 2.245 mm; a mrad of roll moves the edges by 0.1-0.3 mm. Sergei
+# Kladov's port of sext_real2cams.m (slicebpm_sergei tune_common.py, section 1c; actuate.cam_arguments), with
+# sext_init.m's constants, mm, the same for all four: cam radius R, lift L (1/16 in), half the cam 2-3 spacing S1, cam 1
+# to the cam 2-3 midpoint S2, bore to the cam axis C (vertical) and to the cam 2-3 midpoint A (horizontal), bore to the
+# V block B: formula and constants checked against sext_real2cams.m and sext_init.m on srv01 on 12-15. His archive
+# check of 11-20: S2ER y +1.10 with x at +1.16 was refused, 0.011 mm past cam 2. The roll setpoints (mrad; set in the
+# GUI, usually left alone) and the flags answered on srv01 on 12-15 (DESC "SEXT 2145 Roll setpoint", "SEXT 2145
+# setpoint OK", ...; the rolls read 0, the flags 1).
+CAM = {"R": 31.0, "L": 1.5875, "S1": 34.925, "S2": 290.5, "C": 282.0416, "A": 139.6238}
+CAM["B"] = CAM["C"] + CAM["S1"] - 2 ** 0.5 * CAM["R"]
+MOVER_ROLL = {"S1EL": "SIOC:SYS1:ML00:AO561", "S2EL": "SIOC:SYS1:ML00:AO511", "S2ER": "SIOC:SYS1:ML00:AO526",
+              "S1ER": "SIOC:SYS1:ML00:AO576"}
+MOVER_OK = {"S1EL": "SIOC:SYS1:ML00:AO531", "S2EL": "SIOC:SYS1:ML00:AO532", "S2ER": "SIOC:SYS1:ML00:AO533",
+            "S1ER": "SIOC:SYS1:ML00:AO534"}
 STRENGTHS = {       # magnet: (BDES, BACT, the magnet service's name), kG
     "S1EL": ("LI20:LGPS:2145:BDES", "LI20:LGPS:2145:BACT", "LGPS:LI20:2145"),
     "S2EL": ("LI20:LGPS:2165:BDES", "LI20:LGPS:2165:BACT", "LGPS:LI20:2165"),
@@ -301,8 +318,10 @@ STRENGTHS = {       # magnet: (BDES, BACT, the magnet service's name), kG
 MAGNET_SERVICE = "MAGNETSET:BDES"
 # Per kind (Ryan 12-14): the largest change of one axis or magnet in one write, the net change of each from where
 # the session armed, and (movers) the absolute setpoint limit, until Zack gives each mover's (the movers reach about
-# +-3 mm).
-SEXT_WRITE = {"mover": {"step": 0.3, "budget": 1.0, "absolute": 2.0},
+# +-3 mm). Movers' reach: the cam lift (mm) the procedures keep in hand from the cams' edges (sextupoles' bounds and
+# calibration); a write is checked against the exact edge, so a point on a planned edge is always accepted (Sergei's
+# layering too).
+SEXT_WRITE = {"mover": {"step": 0.3, "budget": 1.0, "absolute": 2.0, "reach": 0.05},
               "strength": {"step": 150.0, "budget": 300.0}}
 
 # PV name -> what it is and the stage that added it
@@ -316,6 +335,8 @@ READ: dict[str, str] = {
     **{name: f"{what}" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
     **{name: f"{what}" for name, what in {**BEAM, **SLOW}.items()},
     **{bdes: f"sextupole {magnet} strength setpoint, kG" for magnet, (bdes, _, _) in STRENGTHS.items()},
+    **{roll: f"sextupole {magnet} mover roll setpoint, mrad" for magnet, roll in MOVER_ROLL.items()},
+    **{ok: f"sextupole {magnet} mover setpoint OK (0: the GUI refused one)" for magnet, ok in MOVER_OK.items()},
 }
 
 

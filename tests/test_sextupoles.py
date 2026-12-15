@@ -85,10 +85,10 @@ def test_calibrate_recovers_the_response(sext):
 
 @needs_daq
 def test_calibration_shifts_a_centre_near_the_limit(sext, capsys):
-    actuate.arm("test", movers={"absolute": 1.6}, lps=False)      # S1ER_y's setpoint is 1.4 on the soft IOC
+    actuate.arm("test", movers={"absolute": 1.2}, lps=False)      # S2ER_y's setpoint is 1.0 on the soft IOC
     beam = Beam(np.zeros(len(sextupoles.FEATURES)), actuate.mover_setpoints())
-    cal = sextupoles.calibrate(beam, steps={"S1ER_y": 0.5}, runs=8)
-    assert cal["centre"]["S1ER_y"] == pytest.approx(cal["start"]["S1ER_y"] - 0.32, abs=1e-6)
+    cal = sextupoles.calibrate(beam, steps={"S2ER_y": 0.5}, runs=8)
+    assert cal["centre"]["S2ER_y"] == pytest.approx(cal["start"]["S2ER_y"] - 0.32, abs=1e-6)
     assert "centre shifted" in capsys.readouterr().out
 
 
@@ -551,12 +551,12 @@ def test_an_axis_left_out(sext, monkeypatch):
     with pytest.raises(ValueError, match="axes"):
         sextupoles.correct(beam, cal["R"], cal["noise"])
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
-    sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] + 0.9})        # 0.1 mm from the budget on one side
+    sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] - 0.9})        # 0.1 mm from the budget on one side
     with pytest.raises(ValueError, match="an axis left out"):       # the sign policy reads all seven columns: refused
         sextupoles.return_test(beam, {"mbrl": ("sx_movers_sign_v1", cal["R"])}, cal["noise"], axes=used)   # before
-    assert sextupoles.where()["S2ER_y"] == pytest.approx(0.9, abs=1e-6) and not sextupoles._stopped        # any move
+    assert sextupoles.where()["S2ER_y"] == pytest.approx(-0.9, abs=1e-6) and not sextupoles._stopped       # any move
     trials = sextupoles.return_test(beam, {"measured": cal["R"]}, cal["noise"], blocks=3, seed=1, axes=used)
     assert len(trials) == 3 and all("S1EL_y" not in t["detune"] for t in trials)
-    assert all(t["detune"].get("S2ER_y", -1) < 0 for t in trials)           # only away from the budget
+    assert all(t["detune"].get("S2ER_y", 1) > 0 for t in trials)            # only away from the budget
     net = actuate.state()["net"]["mover"]
-    assert abs(net.get("S1EL_y", 0.0)) < 1e-9 and net["S2ER_y"] == pytest.approx(0.9, abs=1e-6)
+    assert abs(net.get("S1EL_y", 0.0)) < 1e-9 and net["S2ER_y"] == pytest.approx(-0.9, abs=1e-6)

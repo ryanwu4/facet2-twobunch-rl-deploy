@@ -12,7 +12,8 @@ What can be written is in pvs: the two L1 phase setpoints (PREQ, absolute) and t
 write at most one policy action, and the net move per armed session within a budget. For the sextupole block (12-17):
 the BC20 sextupole movers' setpoints (pvs.MOVER_AXES; each write waits for the pots to follow) and four sextupole
 strengths (pvs.STRENGTHS, trimmed through the magnet service; each write checks BACT), each within pvs.SEXT_WRITE's
-limits per axis or magnet, and never both S2 x movers in the same direction unless asked (it changes BC20's R56).
+limits per axis or magnet, never both S2 x movers in the same direction unless asked (it changes BC20's R56), and every
+mover setpoint, on the way too, inside its cams' reach (cam_margin).
 arm(..., movers=..., strengths=...) arms them beside L1 and L2 (or alone, lps=False), in the same ledger, so one
 undo_all() reverses every kind, newest first. Nothing is written before arm(),
 which takes a lock (one armed session at a time, across processes) and checks that PREQ's feedback is off. Every write
@@ -27,6 +28,7 @@ import datetime
 import functools
 import importlib.metadata
 import json
+import math
 import os
 import signal
 import socket
@@ -85,8 +87,8 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     disarming. The budget counts only our writes. Nothing tells such a change from a feedback left on (Ryan: no cap).
 
     `movers`, `strengths` (12-17): also arm the sextupole movers / strengths, with pvs.SEXT_WRITE's limits (True) or
-    those given (a dict of step, budget and, for movers, absolute). `lps=False` arms only them: no L1 / L2 writes and no
-    PREQ check (the sextupole block may run with the bunch-length feedbacks on).
+    those given (a dict of step, budget and, for movers, absolute and reach). `lps=False` arms only them: no L1 / L2
+    writes and no PREQ check (the sextupole block may run with the bunch-length feedbacks on).
 
     Refuses if this process is armed already, if a running process holds the lock, or if PREQ updated. A lock left by
     a process that no longer runs on this host is taken over, saying so: then undo_all() can reverse its ledger.
@@ -191,11 +193,12 @@ def move_l2(delta: float, proposal: int | None = None) -> dict:
 def move_movers(delta: dict, proposal: int | None = None, common: bool = False) -> dict:
     """Move sextupole movers by `delta` ({axis: mm}, axes of pvs.MOVER_AXES), all in one write: each setpoint to its
     current value plus its delta, then wait for the pots. Refuses unless armed with movers, each change within one step,
-    each axis's net change within the budget and its setpoint within the absolute limit, and both S2 x movers not
-    moved the same way (BC20's R56) unless `common` (the coupling pair); and unless every setpoint still reads what this
-    session last left (or found at arm()), else someone moved one in the GUI and it disarms. A move larger than a step
-    is the caller's to split. Raises NotArrived, the write done and logged, if a pot doesn't follow. While an episode
-    runs, refused unless its `proposal` is given. Returns the ledger entry."""
+    each axis's net change within the budget and its setpoint within the absolute limit, both S2 x movers not moved
+    the same way (BC20's R56) unless `common` (the coupling pair), and each magnet's new setpoint and the two it passes
+    on the way (x and y are written one after the other) inside its cams' reach at its roll; and unless every setpoint
+    still reads what this session last left (or found at arm()), else someone moved one in the GUI and it disarms. A
+    move larger than a step is the caller's to split. Raises NotArrived, the write done and logged, if a pot doesn't
+    follow. While an episode runs, refused unless its `proposal` is given. Returns the ledger entry."""
     _manual(proposal)
     delta = {a: float(d) for a, d in delta.items() if d != 0}
     _check_sext("mover", delta, common)
@@ -293,6 +296,31 @@ def state() -> dict:
 def mover_setpoints() -> dict:
     """Every mover axis's setpoint now, mm (read, armed or not)."""
     return _read_kind("mover", list(pvs.MOVER_AXES))
+
+
+def mover_rolls() -> dict:
+    """Every mover's roll setpoint now, mrad (read, armed or not)."""
+    return {m: machine.get(name) for m, name in pvs.MOVER_ROLL.items()}
+
+
+def cam_arguments(x: float, y: float, roll_mrad: float = 0.0) -> list[float]:
+    """The three arcsine arguments of sext_real2cams.m for one mover's setpoint (x, y in mm, roll in mrad), as Sergei
+    Kladov ported them (pvs.CAM): the cams reach the point when every one is within +-1. At a fixed roll they are affine
+    in x and y."""
+    c, t = pvs.CAM, roll_mrad * 1e-3
+    ct, st = math.cos(t), math.sin(t)
+    x1 = x + c["A"] * ct + c["B"] * st - c["A"]
+    y1 = y - c["B"] * ct + c["A"] * st + c["C"]
+    bp, bm = (ct + st) / math.sqrt(2), (ct - st) / math.sqrt(2)
+    return [((x1 + c["S2"]) * st - y1 * ct + c["C"] - c["B"]) / c["L"],
+            ((x1 + c["S1"]) * bm + y1 * bp - c["R"]) / c["L"],
+            ((x1 - c["S1"]) * bp - y1 * bm + c["R"]) / c["L"]]
+
+
+def cam_margin(x: float, y: float, roll_mrad: float = 0.0) -> float:
+    """The cam lift (mm) by which one mover's setpoint is out of its cams' reach: <= 0 reachable, minus it the lift to
+    spare (Sergei's cam_reach_margin)."""
+    return pvs.CAM["L"] * (max(abs(a) for a in cam_arguments(x, y, roll_mrad)) - 1)
 
 
 def last_write() -> dict | None:
@@ -521,8 +549,10 @@ def _write_l2(delta: float, before: dict, undo: dict | None = None, proposal: in
 
 def _check_sext(kind: str, delta: dict, common: bool = False) -> None:
     """Refuse a sextupole write unless armed for `kind`, every axis or magnet known, each change at most one step, each
-    net change within the budget, each mover setpoint within the absolute limit, and (movers, unless `common`) both
-    S2 x movers not moved the same way."""
+    net change within the budget, each mover setpoint within the absolute limit, (movers, unless `common`) both S2 x
+    movers not moved the same way, and (movers) each moved magnet's new setpoint (x1, y1) inside its cams' reach at its
+    roll, and (x1, y0) and (x0, y1) too: put_movers() writes x and y one after the other, and the GUI acts on each. Both
+    ways round, so the write's undo passes the same two points."""
     if _session is None:
         raise RuntimeError("not armed")
     if kind not in _session["write"]:
@@ -537,7 +567,8 @@ def _check_sext(kind: str, delta: dict, common: bool = False) -> None:
         if abs(net.get(k, 0.0) + d) > limit["budget"] + 1e-9:
             raise ValueError(f"{k} {d:+.4g} would take its net change past the budget (+-{limit['budget']})")
     if kind == "mover":
-        now = _read_kind("mover", list(delta))
+        magnets = sorted({a.split("_")[0] for a in delta})
+        now = _read_kind("mover", [f"{m}_{u}" for m in magnets for u in "xy"])
         for a, d in delta.items():
             if abs(now[a] + d) > limit["absolute"] + 1e-9:
                 raise ValueError(f"{a} to {now[a] + d:+.3f} mm is past the absolute limit (+-{limit['absolute']} mm)")
@@ -545,6 +576,16 @@ def _check_sext(kind: str, delta: dict, common: bool = False) -> None:
         if not common and abs(delta.get(a, 0.0) + delta.get(b, 0.0)) > 1e-9:
             raise ValueError(f"{a} and {b} would move together by {delta.get(a, 0.0) + delta.get(b, 0.0):+.3f} mm "
                              "(BC20's R56); only opposite moves, unless common=True for the coupling pair")
+        for m in magnets:
+            roll, x0, y0 = machine.get(pvs.MOVER_ROLL[m]), now[m + "_x"], now[m + "_y"]
+            x1, y1 = x0 + delta.get(m + "_x", 0.0), y0 + delta.get(m + "_y", 0.0)
+            for x, y in ((x1, y1), (x1, y0), (x0, y1)):
+                out = cam_margin(x, y, roll)
+                if out > 1e-9:
+                    way = "" if (x, y) == (x1, y1) else f" by way of ({x:+.3f}, {y:+.3f})"
+                    raise ValueError(f"{m} to ({x1:+.3f}, {y1:+.3f}) mm{way} at roll {roll:+.2f} mrad: {out:.3f} mm of "
+                                     "cam lift past the cams' reach (at roll 0 they reach |y| <= 1.588 mm, "
+                                     "|x| + |y| <= 2.245 mm); the GUI wouldn't move it")
 
 
 def _others_sext(kind: str, now: dict) -> None:
@@ -574,8 +615,11 @@ def _write_movers(delta: dict, before: dict, target: dict, undo: dict | None = N
     arrived = all(abs(pots[a] - target[a]) <= MOVER_TOL for a in target)
     entry = _log({**entry, "after": after, "pots": pots, "arrived": arrived, "state": "done"})
     if not arrived:
+        flags = sorted({pvs.MOVER_OK[a.split("_")[0]] for a in target})
         raise NotArrived(f"mover pots {pots} not within {MOVER_TOL} mm of {target} after {MOVER_TIMEOUT_S:.0f} s: "
-                         "is the sextupole GUI in SERVER mode? The setpoints are written (undo_all() reverses them)")
+                         "is the sextupole GUI in SERVER mode? Or it refused a setpoint its cams can't reach (its "
+                         f"setpoint OK flag reads 0: {', '.join(flags)}). The setpoints are written (undo_all() "
+                         "reverses them)")
     time.sleep(MOVER_SETTLE_S)
     return entry
 
