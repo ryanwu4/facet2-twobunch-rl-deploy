@@ -9,7 +9,7 @@ import pytest
 from twobunch_deploy import advise, controller
 
 NAME = "nf_screen_full_s0"
-SHIPPED = [NAME, "lpsw_witness_s1"]                     # every policy the console's POLICY can name
+SHIPPED = [NAME, "lpsc_plain_s0", "lpsw_witness_s1"]     # every policy the console's POLICY can name
 # the reading columns of an export without the witness length (nf_screen_full_s0 and earlier)
 LEGACY_READING = ("bunch_spacing", "drive_sigma_z", "drive_charge_fraction", "screen_valid_deployed")
 
