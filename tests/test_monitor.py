@@ -45,6 +45,69 @@ def block(monkeypatch):
     plan.watch(None, 1100.0, "A", "mbrl", minutes=1)
 
 
+def test_slew_scores_and_figure(monkeypatch, capsys):
+    """A slew trial (goal A at 150 um, B at 200 um; two proposals on each): every proposal is scored against the goal
+    in force; the segments' means, fractions within 10 um and proposals until within; the figure draws; the trial's
+    and the block's figures and slews.csv are saved once. The log's first line names the policy whose goals count."""
+    feed(monkeypatch, *[fake(150.0) for _ in range(3)], *[fake(200.0) for _ in range(3)],
+         *[fake(s) for s in (160.0, 150.0, 150.0, 195.0)])
+    for name in "AB":
+        for _ in range(3):
+            advise.step(None, 1100.0)
+        advise.record_goal(name)
+    advise.use_goal("A", "none")
+    log = str(advise._episode["log"])
+    stop = advise.run(None, 1100.0, schedule=[("A", 2), ("B", 2)])
+    plan._trial("slew", "A", "none", log, stop, order=["none"], block="2026-12-17T13:00:00")
+    advise.end_episode()
+    assert json.loads(session.local(log).read_text().splitlines()[0])["goals_of"] == advise.POLICY
+    (t,) = monitor.trials()
+    assert (t["kind"], t["policy"], t["length_key"]) == ("slew", advise.POLICY, "drive_sigma_z")
+    assert [(q["goal"], q["spacing"]) for q in t["proposals"]] == [("A", pytest.approx(10.0)), ("A", pytest.approx(0.0)),
+                                                                    ("B", pytest.approx(50.0)), ("B", pytest.approx(5.0))]
+    a, b = monitor.score_slew(t)
+    assert (a["goal"], a["first"], a["proposals"], a["settle"]) == ("A", 1, 2, 1) and a["mean_um"] == pytest.approx(5.0)
+    assert (b["goal"], b["first"], b["settle"]) == ("B", 3, 2) and b["mean_um"] == pytest.approx(27.5)
+    assert b["within_10um"] == pytest.approx(0.5)
+    assert len(monitor.slew_table()) == 2 and "settle" in capsys.readouterr().out
+    fig = monitor.slews()
+    assert len(fig.axes) == 4 and "slew AB" in fig.axes[0].get_title()
+    assert "0 trials" in monitor.convergence().axes[0].get_title()      # the return trials' view leaves slews out
+    written = monitor.save_finished()
+    assert sorted(f.name for f in written) == sorted([f"{t['time']:%Y%m%d_%H%M%S}_slew_none.png",
+                                                      "slew_block_2026-12-17T130000.png"])
+    assert monitor.save_finished() == [] and (written[0].parent / "slews.csv").exists()
+
+
+def test_scan_views(monkeypatch):
+    """The sextupole block's views from slice-scan records: the newest scan's saved figure under its status line (a
+    held scan, with no figure, passed over), the history of features and settings, and live() showing them when a
+    slice scan is the newest record."""
+    import matplotlib.pyplot as plt
+    from twobunch_deploy import pvs, sextupoles
+    monkeypatch.setattr(monitor, "_scans", {})
+    folder = session.folder("slice")
+    start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(minutes=5)
+    for i, held in enumerate((False, False, True)):
+        slow = {pv[0]: 0.1 * i for pv in pvs.MOVER_AXES.values()} | {pv[0]: 1000.0 + 150 * i
+                                                                      for pv in pvs.STRENGTHS.values()}
+        record = {"slow": slow, "status": f"scan {i}", "hold": "beam loss" if held else None,
+                  "features": None if held else {f: float(i) for f in sextupoles.FEATURES},
+                  "objective": None if held else {"J": 1e4 / (i + 1)}}
+        path = folder / f"scan_{start + datetime.timedelta(minutes=i):%Y%m%d_%H%M%S}.json"
+        path.write_text(json.dumps(record))
+        if not held:
+            plt.imsave(path.with_suffix(".png"), np.zeros((20, 30, 3)))
+    assert monitor.latest_scan()._suptitle.get_text() == "scan 1"
+    fig = monitor.scan_history()
+    assert len(fig.axes) == 6 and "3 slice scans" in fig.axes[0].get_title() and "1 held" in fig.axes[0].get_title()
+    assert fig.axes[4].lines[0].get_ydata()[-1] == pytest.approx(0.2)           # the movers' change from the first scan
+    assert fig.axes[5].lines[0].get_ydata()[-1] == pytest.approx(300.0)
+    assert [name for name, _ in monitor._views(None, ("spacing",))] == ["the newest slice scan", "the scan history"]
+    assert [name for name, _ in monitor._views("lps", ("spacing",))] == ["the newest step", "the trend"]
+    monitor.live(every_s=0, iterations=1, save=False)
+
+
 def test_trials_scores_and_figures(monkeypatch, capsys):
     """The block's trials come back in order with their proposals; each is scored as the deploy simulation scored
     them (mean spacing error over its readings, fraction within 10 um); the figures draw; finished trials' figures,
