@@ -173,10 +173,10 @@ def step(record: dict, medians: dict, updates: list):
         colour, marker = TAGS[sign]
         idx = [i for i, s in enumerate(frames["band_stats"]) if s is not None and tags[i] == sign]
         offset = np.array([1e3 * (frames["band_stats"][i]["x_d"] - frames["band_stats"][i]["x_w"]) for i in idx])
-        dropped = drop[idx]
+        dropped = drop[idx] | np.array([(frames["x_rms"][i] or 0) < screen.STREAKED_X_RMS for i in idx], bool)
         offsets.plot(t[idx][~dropped], offset[~dropped], marker, color=colour, ms=7, ls="none", label=f"{sign}V kept")
         offsets.plot(t[idx][dropped], offset[dropped], marker, color=colour, mfc="none", ms=7, ls="none",
-                     label=f"{sign}V dropped")
+                     label=f"{sign}V dropped or unstreaked")
         if "x_d - x_w" in record["polarity"][sign]:
             offsets.axhline(1e3 * record["polarity"][sign]["x_d - x_w"], color=colour, lw=1.2)
     offsets.set_ylabel("x_d - x_w (mm)")
