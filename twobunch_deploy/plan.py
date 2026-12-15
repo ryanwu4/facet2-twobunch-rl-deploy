@@ -95,8 +95,9 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     ES runs without its dither decay, as es.SETTINGS says for a schedule with goal changes (as in a hold).
 
     `detune` (deg, signed, as given) in place of SLEW_DETUNE, e.g. LENGTH_DETUNE for goals of one spacing and two
-    lengths; with `min_length_um`, the block is refused after recording if the goals' drive sigma_z differ by less
-    (Ryan 12-14: only if the difference is reliable against the noise)."""
+    lengths; with `min_length_um`, the block is refused after recording if the goals' lengths (the policy's second
+    goal: the drive's sigma_z, the witness's for a witness policy) differ by less (Ryan 12-14: only if the difference
+    is reliable against the noise)."""
     state = actuate.state()
     if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
@@ -121,11 +122,15 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
             raise RuntimeError(f"no goal {missing} in the store: record=True for the first block")
         detune = None                                   # in the first block's lines
     ga, gb = advise._goals()[a], advise._goals()[b]
-    length = 1e6 * (gb["drive_sigma_z"] - ga["drive_sigma_z"])
-    print(f"slews between goals {a} and {b}: spacing {1e6 * (gb['bunch_spacing'] - ga['bunch_spacing']):+.1f} um, drive "
-          f"sigma_z {length:+.1f} um from {a} to {b}; order {order}")
+    key = advise.policy().manifest["goals"][1]["key"]   # the policy's length goal: drive_sigma_z, or witness_sigma_z
+    if key not in ga or key not in gb:
+        raise RuntimeError(f"goals {a} and {b} have no {key}: record them with this policy (record=True, new names)")
+    length = 1e6 * (gb[key] - ga[key])
+    print(f"slews between goals {a} and {b} with policy {advise.POLICY}: spacing "
+          f"{1e6 * (gb['bunch_spacing'] - ga['bunch_spacing']):+.1f} um, {key} {length:+.1f} um from {a} to {b}; "
+          f"order {order}")
     if min_length_um is not None and abs(length) < min_length_um:
-        raise RuntimeError(f"the goals' drive sigma_z differ by {length:+.1f} um, less than {min_length_um} um: no "
+        raise RuntimeError(f"the goals' {key} differ by {length:+.1f} um, less than {min_length_um} um: no "
                            "length slew between them (a larger detune, or the other way)")
     done = []
     for controller in order:
