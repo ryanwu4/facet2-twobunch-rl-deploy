@@ -70,6 +70,10 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     goals = dict(advise._goals())
     again = plan.slew(None, 1100.0, seed=4, record=False)       # a second block: the goals as recorded, not again
     assert advise._goals() == goals and len(again) == n and again[0]["detune"] is None
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(6)])
+    with pytest.raises(RuntimeError, match="no length slew"):   # goals of one length (the fake readings): refused
+        plan.slew(None, 1100.0, goals=("C", "D"), detune={"L1": 0.5, "L2": 0.6}, min_length_um=6.0)
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"].values())      # the detune undone before the refusal
     for t in trials:
         log = [json.loads(line) for line in session.local(t["episode_log"]).read_text().splitlines()]
         assert log[0]["goal"] == "A" and [e["goal_change"] for e in log if "goal_change" in e] == ["B", "A", "B"]
