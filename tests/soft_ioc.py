@@ -74,6 +74,9 @@ def readback(key):
 settings = {name: readback(name.rsplit(":", 1)[1]) for name in pvs.CAMERA_SETTINGS}
 # the slice scans' PVs no other stand-in serves, a constant each (their own tests use slice_ioc.py)
 phases.update({name: ChannelDouble(value=value) for name, value in SLICE_STAND_IN.items() if name not in phases})
+# the XTCAV's PAD trigger delays and its klystron's on-beam PV, at rest (the toggler's own tests use tcav_ioc.py)
+phases.update({**{name: ChannelDouble(value=float(v)) for name, v in zip(pvs.TCAV_PAD_DELAYS, pvs.TCAV_DELAYS_ON)},
+               pvs.TCAV_ON_BEAM: ChannelDouble(value=0.0)})
 # The toggler's writes of the TCAV enable and phase setpoint during the DAQ step, which TEST_15668 doesn't record:
 # {frame: (enable, setpoint)} at the frames of step 8 where the phase readback leaves +-90, an off switch where it then
 # settles at the other sign. In the off windows it sits at +-88, so the setpoint there is taken to be 2 deg short, as

@@ -1,7 +1,9 @@
 """Writes to the machine (v2). The only module that writes: tests/test_read_only.py forbids write calls everywhere
-else, and here allows them only in put_preq() and turn_knob().
+else, and here allows them only in put_preq(), turn_knob(), put_movers(), trim_strengths(), put_tcav() and
+switch_klystron().
 
 - arm(), disarm(), move_l1(), move_l2(), undo_all(), state(); pvaccess_version() for the session's record
+- start_toggler(), stop_toggler(), toggling(), tcav_rest(), rest_tcav(): the XTCAV toggler (12-17)
 - episode, for advise.py: manual moves are refused while an episode runs (its moves come from advise.apply(), with
   the proposal's number in the ledger)
 - held_interrupt(): Ctrl-C during a write is held until the write and its readback check finish
@@ -15,7 +17,10 @@ strengths (pvs.STRENGTHS, trimmed through the magnet service; each write checks 
 limits per axis or magnet, never both S2 x movers in the same direction unless asked (it changes BC20's R56), and every
 mover setpoint, on the way too, inside its cams' reach (cam_margin).
 arm(..., movers=..., strengths=...) arms them beside L1 and L2 (or alone, lps=False), in the same ledger, so one
-undo_all() reverses every kind, newest first. Nothing is written before arm(),
+undo_all() reverses every kind, newest first. The XTCAV toggler (12-17): arm(..., tcav=True), then start_toggler() /
+stop_toggler() make Ryan Loney's toggler's writes from a background thread, for the LPS readings of the sextupole block
+(sextupoles.lps_reader); the TCAV must be at rest before and is brought back to rest after. Nothing is written before
+arm(),
 which takes a lock (one armed session at a time, across processes) and checks that PREQ's feedback is off. Every write
 goes in the session's ledger (logs/ledger_<time>.jsonl in the shift's folder, session.py), once before it is sent and
 once after its readback check. undo_all() reverses a ledger's writes from any process, so a session that died can be
@@ -58,11 +63,15 @@ STRENGTH_SETPOINT_TOL = 1e-3    # kG: a BDES must read back the value asked with
 STRENGTH_READBACK_S = 10.0  # SLC values reach the gateway about once a second: wait this long for BDES, then BACT
 STRENGTH_TIMEOUT_S = 30.0   # the magnet service call, which returns when the trim is done
 STRENGTH_SETTLE_S = 20.0    # after the trim, for the field (Yiheng's SETTLE_TIME_K)
+TCAV_REST_MV = 1.0          # the XTCAV is off below this amplitude (as slicescan.TCAV_OFF_MV; about 0.02 MV at rest)
+KLYSTRON_TIMEOUT_S = 5.0    # the klystron call (p4p's default, which the script's call takes)
+TOGGLER_STOP_S = 20.0       # stop_toggler() waits this long for the toggler's thread, then as long for the rest state
 
 _session: dict | None = None    # this process's armed session: name, ledger, multiknob connection, limits
 writes = 0                      # writes this process has sent, in any session (advise.py checks readings against it)
 episode: str | None = None      # the goal of the episode advise.py is running: manual moves are refused meanwhile
 _holding = False                # held_interrupt() is holding Ctrl-C
+_toggler: dict | None = None    # the running XTCAV toggler: its thread, its stop event and the errors it met
 
 
 def lock_path() -> Path:
@@ -75,7 +84,8 @@ class NotArrived(RuntimeError):
 
 
 def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, external: list | None = None,
-        movers: dict | bool | None = None, strengths: dict | bool | None = None, lps: bool = True) -> dict:
+        movers: dict | bool | None = None, strengths: dict | bool | None = None, lps: bool = True,
+        tcav: bool = False) -> dict:
     """Arm this process to write, as `name`, with the session's `budget` (net move per kind, deg; default pvs.WRITE's)
     and `step_scale` (per kind, within pvs.STEP_SCALE; default 1): the largest write is pvs.WRITE's step times it. Take
     the lock, check that PREQ's feedback is off (no PREQ update in QUIET_S), read the starting setpoints and open a
@@ -88,7 +98,8 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
 
     `movers`, `strengths` (12-17): also arm the sextupole movers / strengths, with pvs.SEXT_WRITE's limits (True) or
     those given (a dict of step, budget and, for movers, absolute and reach). `lps=False` arms only them: no L1 / L2
-    writes and no PREQ check (the sextupole block may run with the bunch-length feedbacks on).
+    writes and no PREQ check (the sextupole block may run with the bunch-length feedbacks on). `tcav` (12-17): this
+    session may also run the XTCAV toggler (start_toggler).
 
     Refuses if this process is armed already, if a running process holds the lock, or if PREQ updated. A lock left by
     a process that no longer runs on this host is taken over, saying so: then undo_all() can reverse its ledger.
@@ -110,8 +121,8 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
             if extra:
                 raise ValueError(f"{kind} limits take {list(pvs.SEXT_WRITE[kind])}, not {sorted(extra)}")
             write[kind] = {**pvs.SEXT_WRITE[kind], **(limits if isinstance(limits, dict) else {})}
-    if not write:
-        raise ValueError("nothing to arm: lps=False and no movers or strengths")
+    if not write and not tcav:
+        raise ValueError("nothing to arm: lps=False and no movers, strengths or tcav")
     if lock_path().exists():
         held = json.loads(lock_path().read_text())
         if held["host"] != socket.gethostname() or _running(held["pid"]):
@@ -132,7 +143,7 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     ledger = session.new_path("logs", "ledger", ".jsonl").resolve()
     first = {"armed": name, "time": now.isoformat(timespec="seconds"), "pid": os.getpid(),
              "host": socket.gethostname(), "write": write, "step_scale": scale, "external": external,
-             "multiknob": pvs.MULTIKNOB,
+             "multiknob": pvs.MULTIKNOB, "tcav": tcav,
              "p4p": pvaccess_version(),
              "start": {n: machine.get(n) for n in [*pvs.L1_SETPOINTS, *pvs.MULTIKNOB_MOVES]} if lps else {}}
     if "mover" in write:
@@ -150,19 +161,24 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     lock_path().write_text(json.dumps({"name": name, "pid": os.getpid(), "host": socket.gethostname(),
                                        "time": first["time"], "ledger": session.relative(ledger)}))
     _session = {"name": name, "ledger": ledger, "knob": None, "magnets": None, "write": write, "step_scale": scale,
-                "external": external, "pot_offsets": first.get("pot_offsets")}
+                "external": external, "pot_offsets": first.get("pot_offsets"), "tcav": tcav}
     return first
 
 
 def disarm() -> None:
-    """Stop writing from this process: close the session's multiknob connection and release the lock."""
+    """Stop writing from this process: stop the XTCAV toggler if it runs, close the session's multiknob connection and
+    release the lock."""
     global _session
-    for connection in ("knob", "magnets"):
-        if _session is not None and _session[connection] is not None:
-            _session[connection].close()
-    if _session is not None and lock_path().exists() and json.loads(lock_path().read_text())["pid"] == os.getpid():
-        lock_path().unlink()
-    _session = None
+    try:
+        if _toggler is not None:
+            stop_toggler()
+    finally:
+        for connection in ("knob", "magnets"):
+            if _session is not None and _session[connection] is not None:
+                _session[connection].close()
+        if _session is not None and lock_path().exists() and json.loads(lock_path().read_text())["pid"] == os.getpid():
+            lock_path().unlink()
+        _session = None
 
 
 def move_l1(delta: float, proposal: int | None = None) -> dict:
@@ -331,6 +347,110 @@ def last_write() -> dict | None:
     return done[-1] if done else None
 
 
+def tcav_rest() -> dict:
+    """The XTCAV's state now, and whether it is at rest (pvs): enable 0, both PAD delays at accelerate and the
+    amplitude under TCAV_REST_MV. Never so while a toggler runs: its off windows have the delays at standby. The
+    klystron's on-beam PV is read for the record only (how soon it follows a switch isn't known: on 12-15 its last
+    update was 37 s old). Reads only."""
+    state = {"enable": machine.get(pvs.TCAV_ENABLE), "delays": [machine.get(n) for n in pvs.TCAV_PAD_DELAYS],
+             "amplitude": machine.get(pvs.TCAV_AMPLITUDE), "on beam": machine.get(pvs.TCAV_ON_BEAM)}
+    return {**state, "at rest": bool(state["enable"] == 0 and state["delays"] == list(pvs.TCAV_DELAYS_ON)
+                                     and state["amplitude"] < TCAV_REST_MV)}
+
+
+def start_toggler() -> None:
+    """Start toggling the XTCAV as Ryan Loney's script does (pvs: on at +90 deg for TCAV_ON_S, then off for TCAV_OFF_S,
+    -90, off, +90, ...), from a background thread, until stop_toggler(). Needs a session armed with tcav=True and the
+    TCAV at rest (tcav_rest): otherwise another toggler runs or someone is using the TCAV, and nothing is written.
+    The start and the stop go in the ledger with the TCAV's state (lines of kind "tcav": nothing for undo_all to
+    reverse, the stop is the undo). Ctrl-C is held until the thread runs, so a toggler that started can be stopped."""
+    import epics
+
+    global _toggler
+    if _session is None or not _session["tcav"]:
+        raise RuntimeError("not armed for the TCAV: arm(..., tcav=True)")
+    if _toggler is not None:
+        raise RuntimeError("the toggler is already running")
+    rest = tcav_rest()
+    if not rest["at rest"]:
+        raise RuntimeError(f"the XTCAV is not at rest ({rest}): is another toggler running? Nothing written")
+    with held_interrupt():
+        _log({"write": None, "kind": "tcav", "state": "started", "tcav": rest})
+        stop, errors = threading.Event(), []
+        epics.ca.use_initial_context()      # made here, in the main thread; CAThread attaches the toggler's thread to it
+        thread = epics.ca.CAThread(target=_toggle, args=(stop, errors), daemon=True)
+        thread.start()
+        _toggler = {"thread": thread, "stop": stop, "errors": errors}
+
+
+def stop_toggler() -> dict:
+    """Stop the toggler and see the XTCAV at rest: its thread leaves the cycle wherever it is and makes the script's
+    exit writes; then the rest state is read for up to TOGGLER_STOP_S. Ctrl-C is held meanwhile. Raises if the thread
+    met an error or didn't end, or the TCAV isn't at rest, with what reads wrong: rest_tcav() makes the exit writes
+    again. Returns the TCAV's state."""
+    global _toggler
+    if _toggler is None:
+        raise RuntimeError("the toggler is not running")
+    with held_interrupt():
+        toggler, _toggler = _toggler, None
+        toggler["stop"].set()
+        toggler["thread"].join(TOGGLER_STOP_S)
+        rest = _seen_at_rest()
+        running = toggler["thread"].is_alive()
+        _log({"write": None, "kind": "tcav", "state": "stopped", "tcav": rest, "errors": toggler["errors"],
+              "thread running": running})
+        if running or toggler["errors"] or not rest["at rest"]:
+            raise RuntimeError(f"the toggler stopped badly: errors {toggler['errors']}"
+                               f"{', its thread still runs' if running else ''}; the XTCAV reads {rest}. "
+                               "actuate.rest_tcav() makes the exit writes again")
+    return rest
+
+
+def _seen_at_rest() -> dict:
+    """tcav_rest() until it reads at rest, for at most TOGGLER_STOP_S; a read that doesn't answer is not at rest, so
+    the stop still reaches its ledger line."""
+    def read() -> dict:
+        try:
+            return tcav_rest()
+        except TimeoutError as err:
+            return {"at rest": False, "error": str(err)}
+    return _poll(read, lambda state: state["at rest"], TOGGLER_STOP_S)
+
+
+@contextlib.contextmanager
+def toggling():
+    """The XTCAV toggler for the length of the block: started, and stopped however the block ends (sextupoles'
+    LPS readings)."""
+    try:
+        start_toggler()
+        yield
+    finally:
+        if _toggler is not None:
+            stop_toggler()
+
+
+def rest_tcav() -> dict:
+    """The script's exit writes, from this thread: the XTCAV's enable 0, its PAD delays at accelerate, its phase
+    setpoint +90, then its klystron off the beam. For a TCAV left mid-cycle (a kernel that died while its toggler ran:
+    console section 9; or stop_toggler() raised). Needs a session armed with tcav=True and no toggler running. Raises
+    if a write failed or the TCAV isn't at rest TOGGLER_STOP_S later. Returns the TCAV's state."""
+    from p4p.client.thread import Context
+
+    if _session is None or not _session["tcav"]:
+        raise RuntimeError("not armed for the TCAV: arm(..., tcav=True)")
+    if _toggler is not None:
+        raise RuntimeError("the toggler is running: stop_toggler()")
+    with held_interrupt():
+        context = Context("pva", nt=False)
+        errors = _to_rest(context)
+        context.close()
+        rest = _seen_at_rest()
+        _log({"write": None, "kind": "tcav", "state": "rest", "tcav": rest, "errors": errors})
+        if errors or not rest["at rest"]:
+            raise RuntimeError(f"the XTCAV is not at rest: errors {errors}; it reads {rest}")
+    return rest
+
+
 @contextlib.contextmanager
 def held_interrupt():
     """Ctrl-C inside the block is held until the block ends, then raised: a write and its readback check always finish
@@ -454,6 +574,68 @@ def turn_knob(delta: float) -> str:
     request = NTURI([("VALUE", "s"), ("MKB", "s")]).wrap(
         scheme="pva", path=pvs.MULTIKNOB_SERVICE, kws={"VALUE": delta, "MKB": pvs.MULTIKNOB})
     return str(_session["knob"].rpc(pvs.MULTIKNOB_SERVICE, request, timeout=KNOB_TIMEOUT_S))
+
+
+def put_tcav(enable: int, delays: tuple, phase: float) -> None:
+    """Write the XTCAV's enable, its two PAD trigger delays and its phase setpoint over Channel Access, in that order
+    and without waiting for each to complete, as the script writes the four at each switch (pyepics' call for many
+    PVs does exactly this). Raises if a PV didn't take its write, after trying all four."""
+    import epics
+
+    names = (pvs.TCAV_ENABLE, *pvs.TCAV_PAD_DELAYS, pvs.TCAV_PHASE_SETPOINT)
+    failed = [name for name, value in zip(names, (enable, *delays, phase))
+              if epics.get_pv(name, auto_monitor=False, timeout=5.0).put(value, wait=False) != 1]
+    if failed:
+        raise RuntimeError(f"not written: {failed}")
+
+
+def switch_klystron(context, on: bool) -> str:
+    """Take the XTCAV's klystron onto beam code 10 (`on`: its modulator triggers at beam time) or off it: one AIDA-PVA
+    call, as ops' slc_klys.react() / deact() make it, over the caller's PVAccess `context`."""
+    from p4p.nt import NTURI
+
+    request = NTURI([("VALUE", "s"), ("BEAM", "s")]).wrap(
+        scheme="pva", path=pvs.TCAV_KLYSTRON_SERVICE, kws={"VALUE": 1 if on else 0, "BEAM": "10"})
+    return str(context.rpc(pvs.TCAV_KLYSTRON_SERVICE, request, timeout=KLYSTRON_TIMEOUT_S))
+
+
+def _toggle(stop: threading.Event, errors: list) -> None:
+    """The toggler's thread: Ryan Loney's loop, call for call (the klystron call, the four writes, the wait), from
+    rest: on at +90 first (his start when the klystron is off the beam), then off, -90, off, +90, ... In each off
+    window the phase setpoint already holds the next polarity. A wait ends at once when `stop` is set. However the loop
+    ends (stopped, or a call failed: noted in `errors`), his exit writes follow (_to_rest)."""
+    from p4p.client.thread import Context
+
+    context = Context("pva", nt=False)      # its own, with raw replies, as srv01's slc_klys makes it (12-15: p4p up to
+    try:                                    # 4.2.2 stops unwrapping scalar replies on a Context after a table reply)
+        switch_klystron(context, True)
+        put_tcav(1, pvs.TCAV_DELAYS_ON, 90.0)
+        phase = -90.0
+        while not stop.wait(pvs.TCAV_ON_S):
+            switch_klystron(context, False)
+            put_tcav(0, pvs.TCAV_DELAYS_OFF, phase)
+            if stop.wait(pvs.TCAV_OFF_S):
+                break
+            switch_klystron(context, True)
+            put_tcav(1, pvs.TCAV_DELAYS_ON, phase)
+            phase = -phase
+    except Exception as err:
+        errors.append(repr(err))
+    finally:
+        errors.extend(_to_rest(context))
+        context.close()
+
+
+def _to_rest(context) -> list:
+    """The script's exit writes, in its order: enable 0 with the PAD delays at accelerate and the phase setpoint +90,
+    then the klystron off the beam. Each is tried whatever the other did; returns the errors."""
+    errors = []
+    for write in (lambda: put_tcav(0, pvs.TCAV_DELAYS_ON, 90.0), lambda: switch_klystron(context, False)):
+        try:
+            write()
+        except Exception as err:
+            errors.append(repr(err))
+    return errors
 
 
 def _manual(proposal: int | None) -> None:
