@@ -147,9 +147,11 @@ def test_read_step():
     assert [k for k, ok in r.checks.items() if not ok] == [k for k in r.checks if not k.startswith("row-correction")]
 
 
-def test_read_step_polarities_must_agree():
+def test_read_step_polarities_must_agree(monkeypatch):
     """The - frames' drive nearly on top of the witness (12-04 05:39: + 2.27 mm, - 0.06 mm): the offsets' sizes differ
-    by more than POLARITY_AGREE of their mean, and only that check fails. Offsets of 60 and 40 columns pass."""
+    by more than POLARITY_AGREE of their mean, and only that check fails. Offsets of 60 and 40 columns pass. (The
+    collapsed frames' synthetic bands are narrower than STREAKED_X_RMS, so all frames are read here.)"""
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)
     tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
     crops, tags, drop, background = frames_for(tags)
     crops[2:18] = np.rint(background + 50 * two_bands(-50)).astype("int16")      # x_d - x_w: +60 columns
@@ -177,6 +179,24 @@ def test_read_step_cut_polarity():
     assert minus.stats[20] == screen.band_stats(corrected[20], X, minus.cut)
 
 
+def test_read_step_leaves_out_unstreaked_frames(monkeypatch):
+    """Frames tagged + but unstreaked, the off frames' beam (12-03/04: in the TCAV's off windows the phase readback
+    passes +-90): read_step reads the + and - frames whose beam x RMS is at least STREAKED_X_RMS, so the reading is the
+    streaked frames' alone. Read too, more of them than streaked ones would set the + median."""
+    tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
+    crops, tags, drop, background = frames_for(tags)
+    clean = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    unstreaked = np.rint(background + tilted(0)).astype("int16")               # as the off frames
+    crops = np.concatenate([crops, [unstreaked] * 20])
+    tags = np.array([*tags, *["+"] * 20], dtype=object)
+    drop = np.zeros(len(tags), bool)
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert all(r.x_rms[i] < screen.STREAKED_X_RMS <= r.x_rms[2] for i in range(34, 54))
+    assert r.kept == {"+": list(range(2, 18)), "-": list(range(18, 34))} and r.reading == clean.reading
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)
+    assert screen.read_step(crops, tags, drop, background, X, 1100.0).reading != clean.reading
+
+
 def test_step_figure():
     tags = ["off"] * 2 + ["+"] * 16 + ["neither"] + ["-"] * 16 + ["unmatched"]
     crops, tags, drop, background = frames_for(tags)
@@ -188,7 +208,7 @@ def test_step_figure():
               "polarity": {"+": {"kept": 15, "dropped": 1, "x_d": 0.006, "x_w": 0.003, "x_d - x_w": 0.003,
                                  "witness_low": True}, "-": {"kept": 0, "dropped": 0}},
               "per_frame": {"pulse_id": [36 * i for i in range(len(tags))], "tag": tags.tolist(),
-                            "drop": drop.tolist(), "band_stats": r.stats,
+                            "drop": drop.tolist(), "band_stats": r.stats, "x_rms": r.x_rms,
                             "amplitude": [None if t == "unmatched" else 22.0 for t in tags],
                             "phase": [None if t == "unmatched" else 90.0 for t in tags],
                             "timestamp": [100 + 0.1 * i for i in range(len(tags))]}}
@@ -323,6 +343,7 @@ def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     """
     monkeypatch.setattr(screen, "regions", lambda frame: april_valley(frame.sum(axis=1)))
     monkeypatch.setattr(screen, "MIN_UNSTREAKED", 10 ** 9)          # v7 made the reference from every off frame
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)              # and read every + and - frame (12-14)
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF
@@ -380,6 +401,7 @@ def test_step(replay, tmp_path, monkeypatch):
     assert r.record["cut_row"] == expected.cut and r.record["checks"] == expected.checks
     assert r.record["reading"]["spacing_um"] == 1e6 * expected.reading["spacing"]
     assert r.record["reference"]["off_frames"] == list(tags).count("off")
+    assert all(r.record["polarity"][s]["frames"] == len(expected.kept[s]) for s in "+-")
     widths = [1e3 * w for w, t in zip(expected.x_rms, tags) if t == "off"]
     assert r.record["reference"]["off_x_rms_mm"] == {"median": np.median(widths), "max": max(widths)}
     for sign in ("+", "-"):

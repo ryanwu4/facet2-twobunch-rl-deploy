@@ -604,10 +604,11 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
                      "off_x_rms_mm": {"median": float(np.median(widths)), "max": max(widths)}}
     polarity = {}
     for sign in ("+", "-"):
-        kept = [i for i, (t, d) in enumerate(zip(capture.tags, capture.drop)) if t == sign and not d]
+        kept = read.kept[sign]
         stats = [read.stats[i] for i in kept if read.stats[i] is not None]
         polarity[sign] = {"frames": len(kept), "kept": len(stats),
-                          "dropped": int(np.sum((capture.tags == sign) & capture.drop))}
+                          "dropped": int(np.sum((capture.tags == sign) & capture.drop)),
+                          "unstreaked": int(np.sum((capture.tags == sign) & ~capture.drop)) - len(kept)}
         if kept:
             polarity[sign]["intensity"] = float(np.median([read.intensity[i] for i in kept]))
         if stats:
