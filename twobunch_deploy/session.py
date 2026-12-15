@@ -498,10 +498,10 @@ def tcav_test(seconds: float = 10) -> dict:
     """Capture for `seconds` with the TCAV amplitude and phase readbacks (acquire.capture) and summarise how they
     arrive, in whatever state the TCAV is: each PV's number of updates and the pulse-ID steps between them; the
     fraction of frames with both readbacks of their pulse; the tags and the frames dropped; each readback's minimum,
-    median and maximum per tag.
+    median and maximum per tag; the two taggings (tagging).
 
     Saves the summary to tests/tcav_test_<time>.json and, next to it (.npz), every frame's pulse ID,
-    timestamp, readbacks, tag and drop, and every update.
+    timestamp, readbacks, tags and drop, and every update.
     """
     import numpy as np
     from . import acquire, pvs
@@ -515,7 +515,7 @@ def tcav_test(seconds: float = 10) -> dict:
         summary["updates"][name] = {"count": len(pulse_ids), "pulse_id_steps": pulse_id_steps(pulse_ids)}
     matched = ~(np.isnan(capture.amplitude) | np.isnan(capture.phase))
     summary.update({"matched_fraction": float(matched.mean()), "tags": dict(Counter(capture.tags)),
-                    "dropped": int(capture.drop.sum()), "range": {}})
+                    "dropped": int(capture.drop.sum()), "tagging": tagging(capture), "range": {}})
     for t in summary["tags"]:
         if t != "unmatched":
             summary["range"][t] = {k: [float(f(v[capture.tags == t])) for f in (np.min, np.median, np.max)]
@@ -526,15 +526,40 @@ def tcav_test(seconds: float = 10) -> dict:
 
 
 def frame_arrays(capture) -> dict:
-    """A capture's per-frame and per-update arrays, for an .npz."""
+    """A capture's per-frame and per-update arrays, for an .npz: the tags and drop read, and both taggings (switch_tag
+    only if the capture has it)."""
     import numpy as np
 
     return {"pulse_id": [f.pulse_id for f in capture.frames], "timestamp": [f.timestamp for f in capture.frames],
             "amplitude": capture.amplitude, "phase": capture.phase, "tag": capture.tags.astype(str),
-            "drop": capture.drop, "update_name": [u.name for u in capture.updates],
+            "drop": capture.drop, "readback_tag": capture.readback_tags.astype(str),
+            "readback_drop": capture.readback_drop,
+            **({} if capture.switch_tags is None else {"switch_tag": capture.switch_tags.astype(str)}),
+            "update_name": [u.name for u in capture.updates],
             "update_pulse_id": [u.pulse_id for u in capture.updates],
             "update_timestamp": [u.timestamp for u in capture.updates],
             "update_value": [u.value for u in capture.updates]}
+
+
+def tagging(capture, kept: dict | None = None) -> dict:
+    """A capture's two taggings (acquire.capture), for its record: which is read, each one's tag counts, the frames the
+    other offers the reading (its + and - frames not dropped, and its off frames) and, given the frames read (`kept`,
+    screen.read_step's), how many of them it offers too, and how many of the off frames in use it tags off too. The
+    other's offer is before the streak filter, which only the reading applies: reading the other tags as well would
+    add ~5 s a step. Without switch tags their counts and the comparison are None."""
+    import numpy as np
+
+    tags, drop = ((capture.readback_tags, capture.readback_drop) if capture.tagged_by == "switches"
+                  else (capture.switch_tags, np.zeros(len(capture.frames), bool)))
+    summary = {"used": capture.tagged_by, "readback": dict(Counter(capture.readback_tags)),
+               "switches": None if capture.switch_tags is None else dict(Counter(capture.switch_tags)),
+               "other_offers": None, "kept_in_other": None, "off_in_other": None}
+    if tags is not None:
+        offers = {t: (tags == t) & ~drop for t in ("+", "-", "off")}
+        summary.update(other_offers={t: int(o.sum()) for t, o in offers.items()},
+                       kept_in_other=None if kept is None else {s: int(offers[s][kept[s]].sum()) for s in ("+", "-")},
+                       off_in_other=int(np.sum(offers["off"] & (capture.tags == "off"))))
+    return summary
 
 
 _npz_writer = concurrent.futures.ThreadPoolExecutor(max_workers=1)   # step()'s .npz, written in the background
@@ -558,9 +583,10 @@ class Reading(NamedTuple):
 
 def step(background: Background, streak_um_per_deg: float, seconds: float = 15, drop_s: float = 1.0,
          cut_polarity: str = "+") -> Reading:
-    """One measurement step. Captures for `seconds` with the TCAV readbacks (acquire.capture: each frame tagged,
-    and the + and - frames less than `drop_s` after their polarity window began dropped), then reads the frames as
-    the deployed analysis does (screen.read_step) with `background`, the TCAV calibration `streak_um_per_deg` and the
+    """One measurement step. Captures for `seconds` with the TCAV readbacks (acquire.capture: each frame tagged from
+    them, with the + and - frames less than `drop_s` after their polarity window began dropped, and from the toggler's
+    switches; acquire.TAGS chooses which are read), then reads the frames as the deployed analysis does
+    (screen.read_step) with `background`, the TCAV calibration `streak_um_per_deg` and the
     energy cut from the `cut_polarity` frames (the session's, from its TCAV sign pairing). The calibration is in
     um on the screen per degree at the live pixel size (RESOLUTION): one measured at another pixel size must be
     rescaled first.
@@ -573,7 +599,8 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     the step waited for those reads after the processing), peak memory, and each frame's pulse ID, timestamp,
     readbacks, tag, drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same,
     every update, the reference and the two median frames). The .npz is written in a background thread, so step()
-    returns once the record is saved; the next step() waits for it and raises if writing it failed.
+    returns once the record is saved; the next step() waits for it and raises if writing it failed. Tag and drop are
+    those read; both taggings are recorded beside them, and summarised and compared under tagging (tagging).
     """
     import resource
     import numpy as np
@@ -621,7 +648,8 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "seconds": seconds, "drop_s": drop_s,
         "camera": capture.camera, "frames": len(capture.frames),
         "updates": dict(Counter(u.name for u in capture.updates)), "missing_pvs": list(capture.missing),
-        "tags": dict(Counter(capture.tags)), "reference": reference, "cut_row": read.cut, "polarity": polarity,
+        "tags": dict(Counter(capture.tags)), "tagging": tagging(capture, read.kept), "reference": reference,
+        "cut_row": read.cut, "polarity": polarity,
         "reading": None if r is None else {
             "spacing_um": 1e6 * r["spacing"], "drive_sigma_z_um": 1e6 * r["drive_sigma_z"],
             "witness_sigma_z_um": 1e6 * r["witness_sigma_z"],
@@ -641,6 +669,9 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
                       "amplitude": [None if np.isnan(a) else float(a) for a in capture.amplitude],
                       "phase": [None if np.isnan(p) else float(p) for p in capture.phase],
                       "tag": [str(t) for t in capture.tags], "drop": capture.drop.tolist(),
+                      "readback_tag": [str(t) for t in capture.readback_tags],
+                      "readback_drop": capture.readback_drop.tolist(),
+                      "switch_tag": None if capture.switch_tags is None else [str(t) for t in capture.switch_tags],
                       "intensity": read.intensity, "x_rms": read.x_rms, "band_stats": read.stats}}
     path = save_record("steps", "step", record)
     arrays = {"crops": crops, **frame_arrays(capture), **{f"median_{s}": m for s, m in read.medians.items()}}

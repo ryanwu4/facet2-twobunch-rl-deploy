@@ -167,3 +167,23 @@ def test_tcav_test(replay, tmp_path, monkeypatch):
     assert saved["pulse_id"].tolist() == frame_ids and saved["tag"].tolist() == tags.tolist()
     assert np.array_equal(saved["amplitude"], amplitude) and np.array_equal(saved["phase"], phase)
     assert np.isin(saved["update_name"], [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]).sum() == 60     # and the L1, L2 PVs'
+
+
+@needs_daq
+def test_capture_without_switches(replay, tmp_path, monkeypatch, capsys):
+    """With TAGS "switches" and the TCAV enable not answering, a capture reads the readback tags and says so."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    monkeypatch.setattr(acquire, "TAGS", "switches")
+    monkeypatch.setitem(pvs.READ, "TEST:SOFT_IOC:MISSING", "a PV no IOC serves")
+    monkeypatch.setattr(acquire, "MONITORED", [name if name != pvs.TCAV_ENABLE else "TEST:SOFT_IOC:MISSING"
+                                               for name in acquire.MONITORED])
+    replay("roi")
+    summary = session.tcav_test(seconds=4)            # the frames from the end of the 2 s the PV is waited for
+    assert summary["tagging"]["used"] == "readback" and summary["tagging"]["switches"] is None
+    assert "the readback tags are read" in capsys.readouterr().out
+    [record] = tmp_path.glob("*/tests/tcav_test_*.npz")
+    saved = np.load(record)
+    readbacks = tcav_readbacks()
+    tags = acquire.tag(*np.array([readbacks[p] for p in saved["pulse_id"]]).T)
+    assert saved["tag"].tolist() == saved["readback_tag"].tolist() == tags.tolist() and "switch_tag" not in saved
+    assert summary["tags"] == summary["tagging"]["readback"] == dict(Counter(tags))
