@@ -2,7 +2,7 @@
 (v1).
 
 Every line of the package and of each notebook's code cells is checked against FORBIDDEN, and PV names
-may appear only in pvs.py. actuate.py may use pyepics' put and p4p's rpc, but only inside its four write
+may appear only in pvs.py. actuate.py may use pyepics' put and p4p's rpc, but only inside its six write
 functions; slicescan.py may use pyepics' put, only inside its two (WRITERS). The last tests check the patterns and
 the write-call check themselves: they must catch these write calls and PV names and pass these reads.
 """
@@ -44,10 +44,12 @@ def code_lines():
 
 
 # The modules that write, each with its write functions and the write calls they make, and the patterns each may use:
-# actuate.py's PREQ, multiknob, mover and strength writers; slicescan.py's jaw and event definition writers (12-17)
+# actuate.py's PREQ, multiknob, mover, strength and XTCAV toggler writers; slicescan.py's jaw and event definition
+# writers (12-17)
 ACTUATE = Path("twobunch_deploy/actuate.py")
 SLICESCAN = Path("twobunch_deploy/slicescan.py")
-WRITERS = {ACTUATE: [("put_preq", "put"), ("turn_knob", "rpc"), ("put_movers", "put"), ("trim_strengths", "rpc")],
+WRITERS = {ACTUATE: [("put_preq", "put"), ("turn_knob", "rpc"), ("put_movers", "put"), ("trim_strengths", "rpc"),
+                     ("put_tcav", "put"), ("switch_klystron", "rpc")],
            SLICESCAN: [("put_jaws", "put"), ("put_edef", "put")]}
 MAY = {ACTUATE: (r"\bput\b", r"\brpc\b", r"\bcaproto\b|\bp4p\b"), SLICESCAN: (r"\bput\b",)}
 

@@ -826,11 +826,12 @@ def slice_measure(settings: dict | None = None) -> dict:
 
 
 def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_polarity: str = "+",
-               tries: int = 3):
+               tries: int = 3, toggle: bool = False):
     """A read_lps() for strength_test() and coupling_pairs(): you are asked to turn the TCAV on (toggler) and its
     amplitude is read back; advise.step() (which parks the jaws) until a reading is valid (`tries` at most; None if none
     is); then you are asked to turn the TCAV off, read back too, since the next slice scan needs it off. 30 s steps:
-    the beam runs at 5 Hz."""
+    the beam runs at 5 Hz. `toggle` (Ryan 12-15): instead of asking, this kernel's toggler runs for the reading
+    (actuate.toggling: the session armed with tcav=True, the TCAV at rest before and after)."""
     from . import advise, machine, pvs, slicescan
 
     def tcav(on: bool) -> None:
@@ -841,9 +842,16 @@ def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_po
                 return
             print(f"the XTCAV reads {amplitude:.2f} MV: not {'on' if on else 'off'} yet")
 
-    def read() -> dict | None:
+    @contextlib.contextmanager
+    def by_hand():
         tcav(True)
         try:
+            yield
+        finally:
+            tcav(False)
+
+    def read() -> dict | None:
+        with actuate.toggling() if toggle else by_hand():
             for _ in range(tries):
                 try:
                     r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
@@ -854,7 +862,5 @@ def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_po
                     return {**r.record["reading"], "path": r.path}
                 print("LPS reading not valid: another step")
             return None
-        finally:
-            tcav(False)
 
     return read
