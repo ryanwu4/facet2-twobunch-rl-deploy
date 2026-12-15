@@ -88,7 +88,7 @@ def monitored(writes: list, start: float, stop: float) -> list:
 
 @pytest.mark.parametrize("order", ["loney", "jinseop", "nmm"])
 @pytest.mark.parametrize("rate", [10, 5])
-@pytest.mark.parametrize("start", [1.0, 3.0])          # in an off window that began at 0, in a - window that began at 2.5
+@pytest.mark.parametrize("start", [1.0, 3.0])      # in an off window that began at 0, in a - window that began at 2.5
 def test_switch_tags(order, rate, start):
     """The same tags from each toggler's order of writes, at 10 and 5 Hz, from a capture that begins in an off window
     or in an on window: the guards are timed from the switches before the capture, not from its start."""
@@ -179,7 +179,8 @@ def test_capture_without_switches(replay, tmp_path, monkeypatch, capsys):
                                                for name in acquire.MONITORED])
     replay("roi")
     summary = session.tcav_test(seconds=4)            # the frames from the end of the 2 s the PV is waited for
-    assert summary["tagging"]["used"] == "readback" and summary["tagging"]["switches"] is None
+    assert summary["tagging"]["asked"] == "switches" and summary["tagging"]["used"] == "readback"
+    assert summary["tagging"]["switches"] is None
     assert "the readback tags are read" in capsys.readouterr().out
     [record] = tmp_path.glob("*/tests/tcav_test_*.npz")
     saved = np.load(record)

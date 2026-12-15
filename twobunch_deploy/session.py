@@ -542,16 +542,18 @@ def frame_arrays(capture) -> dict:
 
 
 def tagging(capture, kept: dict | None = None) -> dict:
-    """A capture's two taggings (acquire.capture), for its record: which is read, each one's tag counts, the frames the
-    other offers the reading (its + and - frames not dropped, and its off frames) and, given the frames read (`kept`,
-    screen.read_step's), how many of them it offers too, and how many of the off frames in use it tags off too. The
-    other's offer is before the streak filter, which only the reading applies: reading the other tags as well would
-    add ~5 s a step. Without switch tags their counts and the comparison are None."""
+    """A capture's two taggings (acquire.capture), for its record: which were asked for (acquire.TAGS) and which are
+    read (the readback tags when the switch tags were asked for but the capture has none), each one's tag counts,
+    the frames the other offers the reading (its + and - frames not dropped, and its off frames) and, given the frames
+    read (`kept`, screen.read_step's), how many of them it offers too, and how many of the off frames in use it tags
+    off too. The other's offer is before the streak filter, which only the reading applies: reading the other tags as
+    well would add ~5 s a step. Without switch tags their counts and the comparison are None."""
     import numpy as np
+    from . import acquire
 
     tags, drop = ((capture.readback_tags, capture.readback_drop) if capture.tagged_by == "switches"
                   else (capture.switch_tags, np.zeros(len(capture.frames), bool)))
-    summary = {"used": capture.tagged_by, "readback": dict(Counter(capture.readback_tags)),
+    summary = {"asked": acquire.TAGS, "used": capture.tagged_by, "readback": dict(Counter(capture.readback_tags)),
                "switches": None if capture.switch_tags is None else dict(Counter(capture.switch_tags)),
                "other_offers": None, "kept_in_other": None, "off_in_other": None}
     if tags is not None:
