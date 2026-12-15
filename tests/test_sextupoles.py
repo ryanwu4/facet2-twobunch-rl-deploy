@@ -1,6 +1,7 @@
 """sextupoles.py, calibration and correction, with the writes on the soft IOC (pots follow setpoints) and a simulated
 beam: the features are linear in the mover setpoints (a response near the 12-04 measured columns' size), plus noise
 and drift. They run only where the soft IOC's DAQ data are (conftest.py)."""
+import json
 import time
 
 import numpy as np
@@ -222,6 +223,12 @@ def test_coupling_pairs(sext, monkeypatch):
         assert out["S2_common_x"]["lps_per_unit"] is None and out["S2_common_x"]["rows"][1]["lps"] is None
         net = actuate.state()["net"]["mover"]
         assert net["S2EL_x"] == pytest.approx(0.1, abs=1e-9) and net["S2ER_x"] == pytest.approx(-0.1, abs=1e-9)
+        writes = len(session.local(actuate.state()["ledger"]).read_text().splitlines())
+        used = [a for a in sextupoles.AXES if a != "S2_opp_x"]                  # an S2 x mover failed its write test:
+        out = sextupoles.coupling_pairs(beam, lps, h_mm=0.2, l1_deg=0.5, axes=used)     # no S2 x pair, L1 only
+        assert "S2_common_x" not in out and out["L1"]["lps_per_unit"]["spacing_um"] == pytest.approx(45, abs=1e-6)
+        ledger = [json.loads(x) for x in session.local(actuate.state()["ledger"]).read_text().splitlines()[writes:]]
+        assert ledger and not any(e.get("kind") == "mover" for e in ledger)
     finally:
         actuate.disarm()
         for n, v in preq.items():
