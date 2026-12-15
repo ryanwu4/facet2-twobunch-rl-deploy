@@ -292,6 +292,7 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     actuate.episode = name
     print(f"goal {name}, recorded {goal['time']}: {_lengths(goal, [g['key'] for g in policy().manifest['goals']])}")
     return _log({"goal": name, "goal_record": goal, "step_scale": scale, "controller": controller,
+                 "goals_of": POLICY,    # the policy whose goals every controller is scored on (the monitor reads it)
                  **_proposer_record(chosen), "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
 
 
