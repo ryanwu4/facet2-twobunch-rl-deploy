@@ -316,7 +316,9 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
 
     `proposer` (12-17): a policy in policies/ (sx_rl.Proposer) makes each move in place of the least squares and Broyden
     update, starting from R (None: its own prior); everything else is as above. It moves its own axes, those not in
-    `axes` held where they are."""
+    `axes` held where they are. A policy that is a network alone ("base": "none") isn't stopped by "the next move
+    would change no feature by more than its noise": its R is a fixed prior, not an estimate (in the sim gate 22 % of
+    those stops were within tolerance); the two-scan verdicts and the scan limit end it."""
     noise = np.asarray(noise, float)
     p = None
     if proposer is not None:
@@ -373,8 +375,8 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             lo, hi = _bounds(axes, limits)
             lo[held], hi[held] = x[held], x[held]
             dx, R = gain * p.propose(f, x, lo, hi, w), p.R
-        if np.all(np.abs(R @ dx) < noise):
-            stop = "the noise floor: the next move would change no feature by more than its noise"
+        if getattr(p, "base", None) != "none" and np.all(np.abs(R @ dx) < noise):   # not a network alone: its R
+            stop = "the noise floor: the next move would change no feature by more than its noise"    # is a fixed prior
             break
         if np.max(np.abs(dx)) < 1e-3:
             stop = "the solver moves nothing (limits or damping)"

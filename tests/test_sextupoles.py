@@ -322,7 +322,7 @@ def test_lps_reader(monkeypatch):
 
 
 @needs_daq
-@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7"])
+@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1"])
 def test_correct_with_a_policy(sext, monkeypatch, policy):
     """correct() with an MBRL policy's proposer (sx_rl), from a +-25 % model of the response and from the policy's own
     prior (R None): it moves, keeps a held axis where it is, and stops within tolerance, at the noise floor or at the
@@ -340,6 +340,31 @@ def test_correct_with_a_policy(sext, monkeypatch, policy):
     assert out["within"] or out["stop"].startswith(("the noise floor", "the scan limit")), out["stop"]
     out = sextupoles.correct(beam, None, NOISE, proposer=policy, max_scans=4)
     assert np.array(out["R_after"]).shape == R.shape
+
+
+@needs_daq
+@pytest.mark.parametrize("base,moves", [("kalman", False), ("none", True)])
+def test_a_network_alone_is_not_stopped_by_its_prior(sext, monkeypatch, base, moves):
+    """A move its R calls below the noise ends correct() for a policy with an estimated R, not for a network alone
+    (its R is a fixed prior): that one moves on to the scan limit."""
+    from twobunch_deploy import sx_rl
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+    beam = Beam(-R @ np.array([0.3 if a == "S2ER_y" else 0.0 for a in sextupoles.AXES]), actuate.mover_setpoints())
+    prior, last = np.zeros_like(R), [0.0] * (len(sextupoles.AXES) - 1) + [0.01]     # the last axis, 10 um a move
+
+    class Small:
+        axes, R = list(sextupoles.AXES), prior
+        def __init__(self, name, R_model, noise): self.base = base
+        def start(self, f, target): pass
+        def again(self, f2=None): pass
+        def observe(self, dx, df, worse): pass
+        def propose(self, f, x, lo, hi, w=None): return np.array(last)
+
+    monkeypatch.setattr(sx_rl, "Proposer", Small)
+    out = sextupoles.correct(beam, None, NOISE, proposer="any", approve=False, max_scans=4)
+    assert out["stop"].startswith("the scan limit" if moves else "the noise floor: the next move"), out["stop"]
+    assert (len(out["history"]) == 4) == moves
 
 
 @needs_daq
