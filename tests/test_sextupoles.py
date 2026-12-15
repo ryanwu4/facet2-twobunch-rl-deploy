@@ -151,6 +151,7 @@ def test_return_test(sext, monkeypatch):
     assert len(trials) == 4 and {t["method"] for t in trials} == {"measured", "model"}
     assert all(t["within"] or t["stop"].startswith("the noise floor") for t in trials), [t["stop"] for t in trials]
     assert trials[0]["detune"] == trials[1]["detune"] and trials[2]["detune"] == trials[3]["detune"]
+    assert all(t["best_miss"] > 0 for t in trials)          # the best point's miss beside the last scan's
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     first_trials = [t for t in trials if t["block"] == 0]
     assert len(asked) >= 2 and len(asked) <= sum(t["scans"] for t in first_trials)
@@ -376,6 +377,35 @@ def test_back_in_another_session_is_refused(sext, monkeypatch):
     sextupoles.stay()
     with pytest.raises(RuntimeError, match="no procedure stopped early"):
         sextupoles.back()
+
+
+@needs_daq
+def test_correct_ends_at_its_best_point(sext, monkeypatch):
+    """Ryan 12-15: a correction that stops on a point no two scans judged ends at its best point. Here the second
+    move's scan is higher than the first's by less than the noise allows to call worse, and the scan limit ends it:
+    closed loop it goes back to the first move's point; asked and declined, it stays."""
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+
+    def scripted(levels):
+        levels = iter(levels)
+
+        def scan():
+            f = np.full(len(sextupoles.FEATURES), next(levels))
+            return {"features": dict(zip(sextupoles.FEATURES, f)), "sdelta": {"wit": 0.002, "dri": 0.004},
+                    "J": float(np.sum(f ** 2)), "path": None}
+        return scan
+
+    out = sextupoles.correct(scripted([30.0, 10.0, 10.3]), R, np.ones(len(sextupoles.FEATURES)), approve=False,
+                             max_scans=3)
+    assert out["stop"] == "the scan limit" and out["best"]["miss"] < out["history"][-1]["miss"]
+    assert out["history"][-1]["x"] != out["history"][1]["x"]        # the second move went somewhere else
+    assert sextupoles.where() == pytest.approx(out["history"][1]["x"], abs=1e-6)
+    assert out["end"] == pytest.approx(out["best"]["x"], abs=1e-6)
+    answers = iter(["y", "y", "n"])                                 # the two moves, then not back to the best point
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    out = sextupoles.correct(scripted([30.0, 10.0, 10.3]), R, np.ones(len(sextupoles.FEATURES)), max_scans=3)
+    assert out["end"] == pytest.approx(out["history"][-1]["x"], abs=1e-6)
 
 
 def test_strength_design_is_free_of_two_magnet_aliasing():

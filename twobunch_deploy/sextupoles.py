@@ -336,7 +336,7 @@ def broyden(R: np.ndarray, dx: np.ndarray, df: np.ndarray) -> np.ndarray:
 
 def correct(measure, R, noise, target: dict | None = None, approve: bool = True, gain: float = 1.0,
             max_scans: int = MAX_SCANS, axes: list[str] | None = None, target_scans: int | None = None,
-            proposer: str | None = None) -> dict:
+            proposer: str | None = None, to_best: bool = True) -> dict:
     """Drive the features to `target` ({feature: value}; default 0 for all, exact; `target_scans`: the number of scans
     it is the mean of, so its own noise counts) with the response R (features x axes, per mm) and per-feature scan
     noise. After each scan, verdict() on the scans at the present point: "within" ends it once the mean of two scans is
@@ -344,8 +344,10 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
     (no move), and ends it if the two still sit at the noise floor; "move" solves from the mean within the session's
     limits and one write per axis, moves (each move asked y/N first if `approve`), and updates R by Broyden. A move
     that made the weighted miss worse than its noise allows goes back to the best point (no scan: its value is known)
-    and damps the next. It also stops at `max_scans`. Returns the history, also saved. If it stops early (a scan
-    held, a write refused, Ctrl-C) the movers stay where they are, and back() returns to where it started.
+    and damps the next. It also stops at `max_scans`. Unless two scans judged the point it ended at (within, or at the
+    noise floor), it ends at its best point (`to_best`, Ryan 12-15: one more move, asked y/N if `approve`, no scan).
+    Returns the history, the best point and where it ended, also saved. If it stops early (a scan held, a write
+    refused, Ctrl-C) the movers stay where they are, and back() returns to where it started.
 
     `proposer` (12-17): a policy in policies/ (sx_rl.Proposer) makes each move in place of the least squares and Broyden
     update, starting from R (None: its own prior); everything else is as above. It moves its own axes, those not in
@@ -387,7 +389,7 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
         if p is not None:
             p.start(f, tgt)
         here = [f]                                      # the scans at the present point, since the last move
-        best, done, stop = (miss, where(), f), False, "the scan limit"
+        best, done, judged, stop = (miss, where(), f), False, False, "the scan limit"
         while len(history) < max_scans:
             v = verdict(here, tgt, noise, w, target_scans)
             if v != "move" and len(here) < 2:           # one scan isn't enough to stop on: another at the same point
@@ -397,10 +399,10 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
                     p.again(f2)
                 continue
             if v == "within":
-                done, stop = True, f"within tolerance (mean of {len(here)} scans)"
+                done, judged, stop = True, True, f"within tolerance (mean of {len(here)} scans)"
                 break
             if v == "floor":
-                stop = f"the noise floor (mean of {len(here)} scans): another move would chase noise"
+                judged, stop = True, f"the noise floor (mean of {len(here)} scans): another move would chase noise"
                 break
             f = np.mean(here, axis=0)
             x = np.array([where()[a] for a in axes])
@@ -437,13 +439,18 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
                 here, lam = [f_new], max(lam / 3, 1e-4)
                 if miss_new < best[0]:
                     best = (miss_new, where(), f_new)
-    print(f"stopped: {stop}")
+        print(f"stopped: {stop}")
+        end = where()
+        if to_best and not judged and any(abs(end[a] - best[1][a]) > 1e-6 for a in end):
+            print(f"the best point's scan had miss {best[0]:.0f}, the last scan {history[-1]['miss']:.0f}")
+            if not approve or input("back to the best point? y/N ").strip().lower() == "y":
+                go_to(best[1])
     if p is not None:
         R = p.R
     tol = tolerance(noise, 2, target_scans)
     out = {"target": dict(zip(FEATURES, tgt.tolist())), "tolerance": dict(zip(FEATURES, tol.tolist())),
-           "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "R_after": R.tolist(),
-           "history": history}
+           "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "end": where(),
+           "R_after": R.tolist(), "history": history}
     out["path"] = str(session.save_record("slice", "correction", out))
     return out
 
@@ -475,8 +482,8 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
     every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
     first trial if `approve_first`); back to where it started. A trial's score is its scans to within tolerance (or its
-    stop), its final miss and J. Returns the trials, each also saved. If it stops early, nothing more is written: the
-    movers stay where they are, and back() returns to where it started."""
+    stop), its last scan's miss and J, and its best point's miss. Returns the trials, each also saved. If it stops
+    early, nothing more is written: the movers stay where they are, and back() returns to where it started."""
     rng = np.random.default_rng(seed)
     home = where()                                      # every trial starts and ends here
     approved, trials = set(), []
@@ -512,13 +519,13 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             given = methods[method]                 # a response, or the name of a policy in policies/ (sx_rl)
             out = correct(measure, None if isinstance(given, str) else given, noise, target=reference,
                           target_scans=2, approve=approve_first and method not in approved, axes=axes,
-                          proposer=given if isinstance(given, str) else None)
+                          proposer=given if isinstance(given, str) else None, to_best=False)     # home is next
             approved.add(method)
             last = out["history"][-1]
             trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,
                      "base_scans": [b.get("path") for b in bases[-2:]], "stop": out["stop"],
                      "within": out["within"], "scans": len(out["history"]), "final_miss": last["miss"],
-                     "final_J": last["J"], "correction": out["path"]}
+                     "final_J": last["J"], "best_miss": out["best"]["miss"], "correction": out["path"]}
             trial["path"] = str(session.save_record("slice", "return_trial", trial))
             trials.append(trial)
             print(f"  {method}: {trial['scans']} scans, {out['stop']}")
