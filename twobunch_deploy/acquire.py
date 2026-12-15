@@ -10,6 +10,10 @@ detector on the standby pulse. So in an off window the readbacks stay near the o
 the next polarity, while the beam is unstreaked: in the DAQ runs, about 75% of the frames tagged neither, and 90-99%
 of those tagged off, are unstreaked. The off tag catches the amplitude dip at the trigger switch, a few frames per
 off window.
+
+Each frame is also tagged from the toggler's switches (switch_tags, 12-15): from its writes of the TCAV enable and phase
+setpoint, monitored during the capture, whoever runs it. These tag the whole off window off, its guards aside. TAGS
+chooses which tags a step reads; both are recorded.
 """
 from __future__ import annotations
 
@@ -35,8 +39,11 @@ ON_GUARD = 1.0          # s: a + or - frame counts from this long after its on s
 OFF_GUARD = 0.15        # s: and until this long before the next switch; an off frame from this long after its off switch
                         # until this long before the next
 # monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs, the bunch-length and
-# drift PVs and the beam PVs
-MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM]
+# drift PVs, the beam PVs and the toggler's (switch_tags)
+MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM, pvs.TCAV_ENABLE, pvs.TCAV_PHASE_SETPOINT]
+# The tags a step reads (12-15): "readback" (tag, with dropped), or "switches" (switch_tags) when the capture has them.
+# Set in the console's settings cell.
+TAGS = "readback"
 
 
 class Capture(NamedTuple):
@@ -45,16 +52,23 @@ class Capture(NamedTuple):
     updates: list           # every update of the TCAV readbacks and MONITORED during the capture (machine.Update)
     amplitude: np.ndarray   # each frame's TCAV amplitude (MV); nan if no update has its pulse (readback)
     phase: np.ndarray       # each frame's TCAV phase (deg); likewise
-    tags: np.ndarray        # each frame's tag (tag)
-    drop: np.ndarray        # True for the + and - frames less than drop_s after their polarity window began (dropped)
+    tags: np.ndarray        # each frame's tag as read: readback_tags or switch_tags (tagged_by)
+    drop: np.ndarray        # the frames dropped as read: readback_drop with the readback tags, none with the switch tags
+    readback_tags: np.ndarray       # each frame's tag from its readbacks (tag)
+    readback_drop: np.ndarray       # True for the + and - frames less than drop_s after their polarity window began
+                                    # (dropped)
+    switch_tags: np.ndarray | None  # each frame's tag from the toggler's switches (switch_tags); None without them
+    tagged_by: str                  # "readback" or "switches": which are in tags
     missing: tuple = ()      # the MONITORED PVs that didn't connect (left out: only the TCAV readbacks must answer)
 
 
 def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     """The camera readbacks, then every frame published during the next `seconds` with the TCAV readbacks of its
-    pulse; each frame tagged, and the frames to drop after each flip marked. The PVs in MONITORED are monitored
-    alongside (summarise); one that doesn't connect is left out and named in `missing` (12-02), as only the TCAV
-    readbacks are needed to read the step."""
+    pulse; each frame tagged from them, the frames to drop after each flip marked, and tagged from the toggler's
+    switches. The PVs in MONITORED are monitored alongside (summarise, switch_tags); one that doesn't connect is left
+    out and named in `missing` (12-02), as only the TCAV readbacks are needed to read the step. TAGS chooses the tags
+    in `tags` and `drop`: the switch tags drop nothing (their guards leave the settling out, so drop_s doesn't apply),
+    and a capture without them reads the readback tags, and says so."""
     camera = machine.camera_settings()
     tcav = [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
     with machine.updates([*tcav, *MONITORED], required=tcav) as updates:
@@ -62,8 +76,14 @@ def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     missing, updates = updates.missing, list(updates)
     amplitude, phase = (readback(frames, updates, name) for name in (pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE))
     tags = tag(amplitude, phase)
-    return Capture(camera, frames, updates, amplitude, phase, tags,
-                   dropped([f.pulse_id for f in frames], tags, drop_s), missing)
+    drop = dropped([f.pulse_id for f in frames], tags, drop_s)
+    switches = switch_tags([f.timestamp for f in frames], updates, ON_GUARD, OFF_GUARD)
+    if TAGS == "switches" and switches is not None:
+        return Capture(camera, frames, updates, amplitude, phase, switches, np.zeros(len(frames), bool), tags, drop,
+                       switches, "switches", missing)
+    if TAGS == "switches":
+        print("no switch tags (the TCAV enable or phase setpoint didn't answer): the readback tags are read")
+    return Capture(camera, frames, updates, amplitude, phase, tags, drop, tags, drop, switches, "readback", missing)
 
 
 def readback(frames: list, updates: list, name: str) -> np.ndarray:
