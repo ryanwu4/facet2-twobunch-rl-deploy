@@ -104,7 +104,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
 
     A controller "mbrl:<policy>" (Ryan 12-15) is MBRL with another policy of policies/, on the same goals and in the
     same shuffled order, e.g. the retrain beside the deployed policy; its second goal must be the block's policy's.
-    The block's policy is set again after its trial."""
+    The block's policy is set again after its trial (after a Ctrl-C inside it: see advise.policy_for)."""
     state = actuate.state()
     if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
@@ -149,28 +149,24 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
         raise RuntimeError(f"the goals' {key} differ by {length:+.1f} um, less than {min_length_um} um: no "
                            "length slew between them (a larger detune, or the other way)")
     done = []
-    try:
-        for entry in order:
-            controller, _, other = entry.partition(":")
-            with _safe():
-                advise.use_policy(other or home)
-                _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
-                settings = dict(es.SETTINGS)
-                es.SETTINGS["decay_rate"] = 1.0
-                try:
-                    advise.use_goal(a, controller)
-                finally:
-                    es.SETTINGS.update(settings)
-                log = str(advise._episode["log"])
-                stop = advise.run(background, streak_um_per_deg, schedule=schedule, seconds=seconds,
-                                  cut_polarity=cut_polarity, retries=RETRIES)
-                done.append(_trial("slew", a, entry, log, stop, goals=[a, b], detune=detune, schedule=schedule,
-                                   order=order, block=block_id))
-                advise.end_episode()
-                _check(stop, ("the end of the schedule", BUDGET_USED))
-                actuate.undo_all(kinds=LPS)
-    finally:
-        advise.use_policy(home)
+    for entry in order:
+        controller, _, other = entry.partition(":")
+        with advise.policy_for(other or home), _safe():
+            _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
+            settings = dict(es.SETTINGS)
+            es.SETTINGS["decay_rate"] = 1.0
+            try:
+                advise.use_goal(a, controller)
+            finally:
+                es.SETTINGS.update(settings)
+            log = str(advise._episode["log"])
+            stop = advise.run(background, streak_um_per_deg, schedule=schedule, seconds=seconds,
+                              cut_polarity=cut_polarity, retries=RETRIES)
+            done.append(_trial("slew", a, entry, log, stop, goals=[a, b], detune=detune, schedule=schedule,
+                               order=order, block=block_id))
+            advise.end_episode()
+            _check(stop, ("the end of the schedule", BUDGET_USED))
+            actuate.undo_all(kinds=LPS)
     return done
 
 
