@@ -65,6 +65,11 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     assert np.sign(detune["L1"]) == -np.sign(detune["L2"])
     assert [tuple(g) for g in trials[0]["schedule"]] == [("A", 2), ("B", 2), ("A", 2), ("B", 2)]
     assert set(advise._goals()) >= {"A", "B"}
+    assert es.SETTINGS["decay_rate"] == 0.98                    # ES ran without decay, the setting put back
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(n * (1 + 4 * plan.SLEW_PROPOSALS))])
+    goals = dict(advise._goals())
+    again = plan.slew(None, 1100.0, seed=4, record=False)       # a second block: the goals as recorded, not again
+    assert advise._goals() == goals and len(again) == n and again[0]["detune"] is None
     for t in trials:
         log = [json.loads(line) for line in session.local(t["episode_log"]).read_text().splitlines()]
         assert log[0]["goal"] == "A" and [e["goal_change"] for e in log if "goal_change" in e] == ["B", "A", "B"]

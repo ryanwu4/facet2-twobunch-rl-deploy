@@ -81,11 +81,14 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
 
 
 def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), seconds: float = 15,
-         cut_polarity: str = "+", controllers=CONTROLLERS, seed: int | None = None) -> list[dict]:
+         cut_polarity: str = "+", controllers=CONTROLLERS, seed: int | None = None, record: bool = True) -> list[dict]:
     """One block of slew trials (Ryan 12-14). Needs an armed session at its arm point (net 0). Records goal A where
     the beam is; detunes by SLEW_DETUNE (L1 and L2 of opposite signs, which way drawn), records goal B there and undoes;
     then for each of `controllers` in shuffled order: a valid step at A, use_goal(A, controller), run() through the
-    schedule A, B, A, B (SLEW_PROPOSALS each), end_episode(), undo_all(). Returns the trials' plan-log lines."""
+    schedule A, B, A, B (SLEW_PROPOSALS each), end_episode(), undo_all(). Returns the trials' plan-log lines.
+
+    The goals are recorded once (Ryan 12-14): a later block takes `record=False` and runs on the goals in the store.
+    ES runs without its dither decay, as es.SETTINGS says for a schedule with goal changes (as in a hold)."""
     state = actuate.state()
     if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
@@ -97,17 +100,29 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     block_id = datetime.datetime.now().isoformat(timespec="seconds")
     a, b = goals
     schedule = [(a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS), (a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS)]
-    _record_goal(background, streak_um_per_deg, a, seconds, cut_polarity)
-    with _safe():
-        _detune(detune)
-        _record_goal(background, streak_um_per_deg, b, seconds, cut_polarity)
-        actuate.undo_all(kinds=LPS)
-    print(f"slews between goals {a} and {b} (B at L1 {detune['L1']:+.3f}, L2 {detune['L2']:+.3f} deg); order {order}")
+    if record:
+        _record_goal(background, streak_um_per_deg, a, seconds, cut_polarity)
+        with _safe():
+            _detune(detune)
+            _record_goal(background, streak_um_per_deg, b, seconds, cut_polarity)
+            actuate.undo_all(kinds=LPS)
+        print(f"goal {b} recorded at L1 {detune['L1']:+.3f}, L2 {detune['L2']:+.3f} deg from goal {a}")
+    else:
+        missing = [g for g in goals if g not in advise._goals()]
+        if missing:
+            raise RuntimeError(f"no goal {missing} in the store: record=True for the first block")
+        detune = None                                   # in the first block's lines
+    print(f"slews between goals {a} and {b}; order {order}")
     done = []
     for controller in order:
         with _safe():
             _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
-            advise.use_goal(a, controller)
+            settings = dict(es.SETTINGS)
+            es.SETTINGS["decay_rate"] = 1.0
+            try:
+                advise.use_goal(a, controller)
+            finally:
+                es.SETTINGS.update(settings)
             log = str(advise._episode["log"])
             stop = advise.run(background, streak_um_per_deg, schedule=schedule, seconds=seconds,
                               cut_polarity=cut_polarity, retries=RETRIES)
