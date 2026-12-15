@@ -300,3 +300,28 @@ def test_reversed_across_layouts(tmp_path, monkeypatch):
     link.symlink_to(tmp_path)
     monkeypatch.setattr(session, "DATA", link)
     assert actuate._reversed(shifted.resolve()) == {3} and actuate._reversed(undone.resolve()) == {1, 2}
+
+
+def test_sure_interrupt():
+    """A Ctrl-C dropped inside the block (as pyepics's PV.__del__ drops it) is raised at the block's end; one that
+    surfaced is raised as it was; nothing pressed, nothing raised; the handler is put back."""
+    import signal
+
+    handler = signal.getsignal(signal.SIGINT)
+    after = []
+    with pytest.raises(KeyboardInterrupt, match="dropped"):
+        with actuate.sure_interrupt():
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(1)
+            except KeyboardInterrupt:
+                pass
+            after.append("the block went on")
+    assert after and signal.getsignal(signal.SIGINT) is handler
+    with pytest.raises(KeyboardInterrupt) as raised:
+        with actuate.sure_interrupt():
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(1)
+    assert "dropped" not in str(raised.value) and signal.getsignal(signal.SIGINT) is handler
+    with actuate.sure_interrupt(), actuate.held_interrupt():
+        pass

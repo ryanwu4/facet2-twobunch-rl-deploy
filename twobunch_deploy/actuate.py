@@ -323,6 +323,31 @@ def held_interrupt():
         raise KeyboardInterrupt("held until the write and its check had finished")
 
 
+@contextlib.contextmanager
+def sure_interrupt():
+    """A Ctrl-C inside the block that never surfaced is raised when the block ends. pyepics drops any exception raised
+    while it disconnects a PV object being deleted (PV.__del__), a Ctrl-C included: about 1 in 10 during a slice scan
+    (12-15), and the scan ran to its end and the procedure on to its next write."""
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is None or threading.current_thread() is not threading.main_thread():   # signals reach the main thread
+        yield
+        return
+    pressed = []
+
+    def note(signum, frame):
+        pressed.append(signum)
+        if callable(previous):
+            previous(signum, frame)
+
+    signal.signal(signal.SIGINT, note)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    if pressed:
+        raise KeyboardInterrupt("pressed inside the block and dropped there: raised at its end")
+
+
 def _held(write):
     """A write function whose call holds Ctrl-C until it returns (held_interrupt)."""
     @functools.wraps(write)
