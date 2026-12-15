@@ -180,6 +180,31 @@ def test_interrupt_parks(ioc, tmp_path):
     assert got["interrupted"] and got["parked"] and free_but_other(got["names"]), err
 
 
+RESTORE = """
+import json
+from twobunch_deploy import slicescan
+slicescan.set_jaw_speeds(0.25)                  # as ops leave them
+slicescan.move_jaws(-3.0, 3.0)
+slicescan.wait_for_jaws(-3.0, 3.0)
+at, speeds = slicescan.jaw_readbacks(), slicescan.jaw_speeds()
+slicescan.park()
+parked = slicescan.jaw_speeds()
+slicescan.restore_jaws(at, speeds)
+slicescan.wait_for_jaws(*at)
+print(json.dumps({"at": at, "speeds": speeds, "parked": parked, "after": slicescan.jaw_readbacks(),
+                  "speeds_after": slicescan.jaw_speeds()}))
+"""
+
+
+@needs_scans
+def test_restore_jaws(ioc, tmp_path):
+    """The end of the block: the jaws back where ops had them and at ops' speeds, which park() had changed."""
+    out, err = ioc.child(tmp_path, RESTORE).communicate(timeout=180)
+    got = json.loads(out.splitlines()[-1])
+    assert got["speeds"] == [0.25, 0.25] and got["parked"] == [slicescan.PARK_SPEED] * 2, err
+    assert got["speeds_after"] == got["speeds"] and got["after"] == pytest.approx(got["at"], abs=0.1)
+
+
 @needs_scans
 @needs_slice_code
 def test_h5_read_by_his_load_scan(ioc, tmp_path):
