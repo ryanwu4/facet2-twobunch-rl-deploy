@@ -289,7 +289,7 @@ def slew_table(trial_list: list[dict] | None = None, since=None, path: Path | No
     print(f"{'time':11} {'ctrl':5} {'goal':4} {'from':>4} {'n':>3} {'start':>6} {'mean':>6} {'<=10um':>6} "
           f"{'settle':>6} {'length':>6}  policy")
     for r in rows:
-        print(f"{r['time']:11} {r['controller']:5} {str(r['goal'])[:4]:4} {r['first']:4d} {r['proposals']:3d} "
+        print(f"{r['time']:11} {r['controller'][:4]:5} {str(r['goal'])[:4]:4} {r['first']:4d} {r['proposals']:3d} "
               f"{r['start_um']:6.1f} {r['mean_um']:6.1f} {r['within_10um']:6.2f} "
               f"{'' if r['settle'] is None else r['settle']:>6} {r['length_um']:6.1f}  {r['policy']}")
     return rows
@@ -426,7 +426,7 @@ def slews(trial_list: list[dict] | None = None, since=None):
     for ax, (key, goal, label) in zip(axes, panels):
         for t in block:
             ax.plot([q["n"] for q in t["proposals"]], [q[key] for q in t["proposals"]], marker="o", ms=3, lw=1.6,
-                    color=COLOURS.get(t["controller"], "k"), label=t["controller"])
+                    color=COLOURS.get(t["controller"], "C4"), label=t["controller"])    # "mbrl:<another policy>"
         if goal:
             ax.step([q["n"] for q in longest], [q[goal] for q in longest], where="post", color="k", lw=1.2,
                     label="goal")
@@ -749,7 +749,7 @@ def save_finished(since=None) -> list[Path]:
         if t["running"] or not t["proposals"]:
             continue
         folder = _plots(t["episode_log"])
-        stem = f"{t['time']:%Y%m%d_%H%M%S}_{t['kind']}_{t['controller']}"
+        stem = f"{t['time']:%Y%m%d_%H%M%S}_{t['kind']}_{t['controller'].replace(':', '_')}"
         for name, draw in ((f"{stem}.png", lambda: slews([t]) if t["kind"] == "slew" else convergence([t])),
                            *(((f"{stem}_series.png", lambda: hold_series(t)),)
                              if t["kind"] not in ("return", "slew") else ())):
