@@ -276,7 +276,8 @@ def broyden(R: np.ndarray, dx: np.ndarray, df: np.ndarray) -> np.ndarray:
 
 
 def correct(measure, R, noise, target: dict | None = None, approve: bool = True, gain: float = 1.0,
-            max_scans: int = MAX_SCANS, axes: list[str] | None = None, target_scans: int | None = None) -> dict:
+            max_scans: int = MAX_SCANS, axes: list[str] | None = None, target_scans: int | None = None,
+            proposer: str | None = None) -> dict:
     """Drive the features to `target` ({feature: value}; default 0 for all, exact; `target_scans`: the number of scans
     it is the mean of, so its own noise counts) with the response R (features x axes, per mm) and per-feature scan
     noise. After each scan, verdict() on the scans at the present point: "within" ends it once the mean of two scans is
@@ -284,12 +285,24 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
     (no move), and ends it if the two still sit at the noise floor; "move" solves from the mean within the session's
     limits and one write per axis, moves (each move asked y/N first if `approve`), and updates R by Broyden. A move
     that made the weighted miss worse than its noise allows goes back to the best point (no scan: its value is known)
-    and damps the next. It also stops at `max_scans`. Returns the history, also saved."""
-    axes = axes or list(AXES)
-    R, noise = np.array(R, float), np.asarray(noise, float)
+    and damps the next. It also stops at `max_scans`. Returns the history, also saved.
+
+    `proposer` (12-17): a policy in policies/ (sx_rl.Proposer) makes each move in place of the least squares and Broyden
+    update, starting from R (None: its own prior); everything else is as above. It moves its own axes, those not in
+    `axes` held where they are."""
+    noise = np.asarray(noise, float)
+    p = None
+    if proposer is not None:
+        from . import sx_rl
+        p = sx_rl.Proposer(proposer, R, noise)
+        used, axes = axes or list(AXES), p.axes
+    else:
+        R, axes = np.array(R, float), axes or list(AXES)
+        used = axes
     tgt = np.array([(target or {}).get(f, 0.0) for f in FEATURES])
     limits = actuate.state()["write"]["mover"]
     lo, hi = _bounds(axes, limits)
+    held = np.array([a not in used for a in axes])
     lam, history = LAMBDA, []
 
     def scan(note):
@@ -304,6 +317,8 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
         return f, w, miss
 
     f, w, miss = scan("start")
+    if p is not None:
+        p.start(f, tgt)
     here = [f]                                      # the scans at the present point, since the last move
     best, done, stop = (miss, where(), f), False, "the scan limit"
     while len(history) < max_scans:
@@ -311,6 +326,8 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
         if v != "move" and len(here) < 2:           # one scan isn't enough to stop on: another at the same point
             f2, w, _ = scan("again")
             here.append(f2)
+            if p is not None:
+                p.again(f2)
             continue
         if v == "within":
             done, stop = True, f"within tolerance (mean of {len(here)} scans)"
@@ -320,7 +337,12 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             break
         f = np.mean(here, axis=0)
         x = np.array([where()[a] for a in axes])
-        dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], lam)
+        if p is None:
+            dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], lam)
+        else:
+            lo, hi = _bounds(axes, limits)
+            lo[held], hi[held] = x[held], x[held]
+            dx, R = gain * p.propose(f, x, lo, hi, w), p.R
         if np.all(np.abs(R @ dx) < noise):
             stop = "the noise floor: the next move would change no feature by more than its noise"
             break
@@ -333,9 +355,14 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             break
         go_to({a: x[i] + dx[i] for i, a in enumerate(axes)})
         f_new, w, miss_new = scan(f"move {len(history)}")
-        R = broyden(R, dx, f_new - f)
         noise_miss = float(np.sqrt(4 * np.sum((w * (f - tgt) * w * noise) ** 2) + 2 * np.sum((w * noise) ** 4)))
-        if miss_new > best[0] + 2 * noise_miss:
+        worse = miss_new > best[0] + 2 * noise_miss
+        if p is None:
+            R = broyden(R, dx, f_new - f)
+        else:
+            p.observe(dx, f_new - f, worse)
+            R = p.R
+        if worse:
             print(f"worse ({miss_new:.0f} after {best[0]:.0f}): back to the best point")
             go_to(best[1])
             here, lam = [best[2]], 4 * lam
@@ -344,6 +371,8 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             if miss_new < best[0]:
                 best = (miss_new, where(), f_new)
     print(f"stopped: {stop}")
+    if p is not None:
+        R = p.R
     tol = tolerance(noise, 2, target_scans)
     out = {"target": dict(zip(FEATURES, tgt.tolist())), "tolerance": dict(zip(FEATURES, tol.tolist())),
            "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "R_after": R.tolist(),
@@ -374,7 +403,8 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     """Blocks of return trials (Ryan 12-14). Needs a session armed with movers. Each block
     draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign, from where it starts) and runs every
     method of `methods`
-    ({name: response R, features x axes, per mm}) in shuffled order: a scan at the arm point, whose mean with the scan
+    ({name: response R, features x axes, per mm, or the name of a policy in policies/, run by correct()'s proposer})
+    in shuffled order: a scan at the arm point, whose mean with the scan
     before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
     every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
     first trial if `approve_first`); back to where it started. A trial's score is its scans to within tolerance (or its
@@ -403,8 +433,10 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             bases.append(measure())
             reference = {f: float(np.mean([b["features"][f] for b in bases[-2:]])) for f in FEATURES}
             go_to({a: home[a] + d for a, d in detune.items()})
-            out = correct(measure, methods[method], noise, target=reference, target_scans=2,
-                          approve=approve_first and method not in approved)
+            given = methods[method]                 # a response, or the name of a policy in policies/ (sx_rl)
+            out = correct(measure, None if isinstance(given, str) else given, noise, target=reference,
+                          target_scans=2, approve=approve_first and method not in approved,
+                          proposer=given if isinstance(given, str) else None)
             approved.add(method)
             last = out["history"][-1]
             trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,

@@ -299,3 +299,24 @@ def test_lps_reader(monkeypatch):
     assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
     assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
     assert read() is None and len(steps) == 4 and tcav[0] == 0.0
+
+
+@needs_daq
+@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7"])
+def test_correct_with_a_policy(sext, monkeypatch, policy):
+    """correct() with an MBRL policy's proposer (sx_rl), from a +-25 % model of the response and from the policy's own
+    prior (R None): it moves, keeps a held axis where it is, and stops within tolerance, at the noise floor or at the
+    scan limit."""
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    R = true_axes()
+    x_off = {"S1EL_y": 0.3, "S2_opp_x": -0.15, "S2ER_y": 0.2}
+    beam = Beam(-R @ np.array([x_off.get(a, 0.0) for a in sextupoles.AXES]), start)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    held = sextupoles.where()["S1ER_x"]
+    used = [a for a in sextupoles.AXES if a != "S1ER_x"]
+    out = sextupoles.correct(beam, R * (1 + RNG.normal(0, 0.25, R.shape)), NOISE, axes=used, proposer=policy)
+    assert len(out["history"]) >= 2 and sextupoles.where()["S1ER_x"] == pytest.approx(held, abs=1e-6)
+    assert out["within"] or out["stop"].startswith(("the noise floor", "the scan limit")), out["stop"]
+    out = sextupoles.correct(beam, None, NOISE, proposer=policy, max_scans=4)
+    assert np.array(out["R_after"]).shape == R.shape
