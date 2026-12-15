@@ -322,7 +322,7 @@ def test_lps_reader(monkeypatch):
 
 
 @needs_daq
-@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1"])
+@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2"])
 def test_correct_with_a_policy(sext, monkeypatch, policy):
     """correct() with an MBRL policy's proposer (sx_rl), from a +-25 % model of the response and from the policy's own
     prior (R None): it moves, keeps a held axis where it is, and stops within tolerance, at the noise floor or at the
