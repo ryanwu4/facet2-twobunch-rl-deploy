@@ -605,3 +605,39 @@ def test_pre_shift_record(replay, capsys):
     assert rows["S2ER (2335) mover x pot readback, mm"]["inside"] is False
     [saved] = session.folder("logs").glob("session_*.json")
     assert json.loads(saved.read_text())["entered"] == entered and "OUTSIDE" in capsys.readouterr().out
+
+
+def test_use_policy_switches_by_name_and_not_inside_an_episode(monkeypatch):
+    monkeypatch.setattr(advise, "POLICY", advise.POLICY)
+    monkeypatch.setattr(advise, "_policy", None)
+    first = advise.use_policy(advise.POLICY)
+    assert advise.use_policy(advise.POLICY) is first                     # the same name: nothing changes
+    with pytest.raises(FileNotFoundError):
+        advise.use_policy("no_such_policy")
+    assert advise.policy() is first                                      # a failed switch keeps the old policy
+    advise._episode = {"goal": "A"}
+    try:
+        with pytest.raises(RuntimeError):
+            advise.use_policy("another_policy")
+    finally:
+        advise._episode = None
+
+
+def test_goals_record_the_witness_length_and_a_policy_needing_it_refuses_old_goals(monkeypatch):
+    readings = [fake(150.0 + i) for i in range(3)]
+    for i, r in enumerate(readings):
+        r.record["reading"]["witness_sigma_z_um"] = 20.0 + i
+    feed(monkeypatch, *readings, fake(150.0), fake(151.0), fake(152.0))
+    for _ in range(3):
+        advise.step(None, 1100.0)
+    goal = advise.record_goal("A")
+    assert goal["witness_sigma_z"] == pytest.approx(21e-6)               # recorded whatever the policy's goals
+    for _ in range(3):                                                    # readings without a witness length
+        advise.step(None, 1100.0)
+    old = advise.record_goal("B")
+    assert "witness_sigma_z" not in old
+    manifest = dict(advise.policy().manifest)
+    manifest["goals"] = [dict(g, key="witness_sigma_z") if g["key"] == "drive_sigma_z" else g for g in manifest["goals"]]
+    monkeypatch.setattr(advise.policy(), "manifest", manifest)
+    with pytest.raises(RuntimeError, match="record it again"):
+        advise.use_goal("B")

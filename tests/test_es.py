@@ -71,6 +71,15 @@ def test_episode_bookkeeping():
     assert e.cost == pytest.approx(0.0) and e.steps == 1 and not e.over and not e.scaled
 
 
+def test_cost_takes_a_witness_policys_goals():
+    """A policy whose second goal is the witness sigma_z: ES's cost uses it, at weight 0.5 as the drive's."""
+    manifest = dict(MANIFEST, goals=[dict(g, key="witness_sigma_z", goal_key="witness_sigma_z_goal")
+                                     if g["key"] == "drive_sigma_z" else g for g in MANIFEST["goals"]])
+    goal = {"bunch_spacing": 150e-6, "witness_sigma_z": 20e-6}
+    e = es.Episode(es.Policy(manifest, [1.0, 1.5]), goal, {"bunch_spacing": 170e-6, "witness_sigma_z": 22e-6})
+    assert e.cost == pytest.approx(20 / 10 + 0.5 * np.log10(1.1) / 0.0414)
+
+
 def test_settles_on_a_linear_beam():
     """A noiseless beam whose spacing is linear in the phases, sigma_z at its goal: from 120 um off, ES (k 2,
     oscillation 0.05) brings the cost (10 um a unit) under 0.3, each move under one step."""

@@ -242,7 +242,7 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     with less intensity. `x` is each column's x (m, x_positions). None if a band is empty.
 
     Returns cut_row; witness_low (the witness is the rows up to the cut); x_d and x_w, the drive and witness x
-    centroids (m); var_d, the drive's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
+    centroids (m); var_d and var_w, the drive's and the witness's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
     the fraction of the intensity within EDGE_BAND of the crop's x edges; off_cut_hi and off_cut_lo, x_d - x_w
     with the cut SENS_ROWS rows higher and lower (the witness on the same side).
     """
@@ -258,8 +258,10 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     x_d = np.average(x, weights=drive_x)
     both_x = drive_x + witness_x
     k = max(1, int(round(EDGE_BAND / abs(float(x[1] - x[0])))))      # columns in an edge band
+    x_w = np.average(x, weights=witness_x)
     out = {"cut_row": int(cut), "witness_low": witness_low, "x_d": float(x_d),
-           "x_w": float(np.average(x, weights=witness_x)), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "x_w": float(x_w), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "var_w": float(np.average((x - x_w) ** 2, weights=witness_x)),
            "frac_d": float(q_d / (q_d + q_w)),
            "edge_frac": float((both_x[:k].sum() + both_x[-k:].sum()) / max(both_x.sum(), 1e-30))}
     for key, shift in (("off_cut_hi", SENS_ROWS), ("off_cut_lo", -SENS_ROWS)):
@@ -337,6 +339,8 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     statistic's median per polarity gives:
     - spacing: the drive-witness offsets' half-difference, (x_d - x_w at +V minus at -V) / 2 S;
     - drive_sigma_z: the square root of the mean of the two drive x variances, over |S| (screen resolution included);
+    - witness_sigma_z: the mean of the two polarities' median witness x RMS, over |S| (resolution included; the
+      definition of the 12-14 second-objective study, lps_second_objective/read_steps.py);
     - drive_charge_fraction: the mean of the two;
     - edge_frac: the larger of the two;
     - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower;
@@ -355,6 +359,8 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     lo = (median(plus, "off_cut_lo") - median(minus, "off_cut_lo")) / (2 * streak)
     return {"spacing": (offset_plus - offset_minus) / (2 * streak),
             "drive_sigma_z": float(np.sqrt(0.5 * (median(plus, "var_d") + median(minus, "var_d")))) / abs(streak),
+            "witness_sigma_z": 0.5 * (float(np.median([np.sqrt(s["var_w"]) for s in plus]))
+                                      + float(np.median([np.sqrt(s["var_w"]) for s in minus]))) / abs(streak),
             "drive_charge_fraction": 0.5 * (median(plus, "frac_d") + median(minus, "frac_d")),
             "edge_frac": max(median(plus, "edge_frac"), median(minus, "edge_frac")),
             "cut_sens": 0.5 * abs(hi - lo),

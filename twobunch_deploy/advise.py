@@ -88,6 +88,24 @@ def policy() -> controller.Policy:
     return _policy
 
 
+def use_policy(name: str) -> controller.Policy:
+    """Run with the policy `name` (a folder in policies/) from now on, loaded and checked as policy() does. The same
+    name again changes nothing; another name is refused inside an episode (end_episode() first). The console's
+    settings cell calls it with POLICY."""
+    global POLICY, _policy
+    if name == POLICY and _policy is not None:
+        return _policy
+    if _episode is not None:
+        raise RuntimeError(f"an episode is running with {POLICY}: end_episode() before switching to {name}")
+    previous = POLICY, _policy
+    POLICY, _policy = name, None
+    try:
+        return policy()
+    except Exception:
+        POLICY, _policy = previous
+        raise
+
+
 def pre_shift(entered: dict) -> dict:
     """The policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
     checklist, saved as the session's record (logs/session_<time>.json) and printed one line per item.
@@ -191,8 +209,21 @@ def values(reading: session.Reading) -> dict | None:
     if not all(checks(reading).values()):
         return None
     read = reading.record["reading"]
-    return {"bunch_spacing": 1e-6 * read["spacing_um"], "drive_sigma_z": 1e-6 * read["drive_sigma_z_um"],
-            "drive_charge_fraction": read["drive_charge_fraction"], "screen_valid_deployed": 1.0}
+    out = {"bunch_spacing": 1e-6 * read["spacing_um"], "drive_sigma_z": 1e-6 * read["drive_sigma_z_um"],
+           "drive_charge_fraction": read["drive_charge_fraction"], "screen_valid_deployed": 1.0}
+    if read.get("witness_sigma_z_um") is not None:
+        out["witness_sigma_z"] = 1e-6 * read["witness_sigma_z_um"]
+    return out
+
+
+GOAL_KEYS = ("bunch_spacing", "drive_sigma_z", "witness_sigma_z")    # recorded in every goal, for any policy
+
+
+LABELS = {"bunch_spacing": "spacing", "drive_sigma_z": "drive sigma_z", "witness_sigma_z": "witness sigma_z"}
+
+
+def _lengths(d: dict, keys) -> str:
+    return ", ".join(f"{LABELS.get(k, k)} {1e6 * d[k]:.1f} um" for k in keys if k in d)
 
 
 def record_goal(name: str) -> dict:
@@ -206,7 +237,9 @@ def record_goal(name: str) -> dict:
         raise RuntimeError(f"a write was sent between the last {GOAL_READINGS} valid readings: take more steps")
     goal = {"time": datetime.datetime.now().isoformat(timespec="seconds"),
             "readings": [r["reading"].path for r in valid],
-            **{g["key"]: float(np.mean([r["values"][g["key"]] for r in valid])) for g in policy().manifest["goals"]}}
+            **{k: float(np.mean([r["values"][k] for r in valid]))
+               for k in dict.fromkeys([g["key"] for g in policy().manifest["goals"]] + list(GOAL_KEYS))
+               if all(k in r["values"] for r in valid)}}
     goal["outside_training"] = _outside(goal)
     for line in goal["outside_training"]:
         print(f"warning: goal {name}: {line}; recorded, the operator decides")
@@ -240,6 +273,9 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     if name not in goals:
         raise RuntimeError(f"no goal {name!r} (goals: {sorted(goals)}): record_goal() first")
     goal = goals[name]
+    missing = [g["key"] for g in policy().manifest["goals"] if g["key"] not in goal]
+    if controller == "mbrl" and missing:
+        raise RuntimeError(f"goal {name!r} has no {missing} (recorded before this policy's reading): record it again")
     latest = _latest()
     if latest["values"] is None:
         raise RuntimeError("the latest reading is invalid: an episode starts on a valid one")
@@ -254,8 +290,7 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
                 "log": session.folder("logs") / f"episode_{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
     _proposal = None
     actuate.episode = name
-    print(f"goal {name}, recorded {goal['time']}: spacing {1e6 * goal['bunch_spacing']:.1f} um, "
-          f"drive sigma_z {1e6 * goal['drive_sigma_z']:.1f} um")
+    print(f"goal {name}, recorded {goal['time']}: {_lengths(goal, [g['key'] for g in policy().manifest['goals']])}")
     return _log({"goal": name, "goal_record": goal, "step_scale": scale, "controller": controller,
                  **_proposer_record(chosen), "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
 
@@ -518,8 +553,9 @@ def _outside(goal: dict) -> list[str]:
     """Where the goal lies outside the policy's trained goal ranges (its envelope), and by how much."""
     envelope = policy().manifest.get("envelope", {})
     out = []
-    for key, span in (("bunch_spacing", "spacing_goal_m"), ("drive_sigma_z", "drive_sigma_z_goal_m")):
-        if span in envelope:
+    for key, span in (("bunch_spacing", "spacing_goal_m"), ("drive_sigma_z", "drive_sigma_z_goal_m"),
+                      ("witness_sigma_z", "witness_sigma_z_goal_m")):
+        if span in envelope and key in goal:
             lo, hi = envelope[span]
             if not lo <= goal[key] <= hi:
                 off = lo - goal[key] if goal[key] < lo else goal[key] - hi
@@ -601,8 +637,8 @@ def _line(p: dict, e: dict) -> str:
     period = "" if p["period_s"] is None else f" | period {p['period_s']:.0f} s" + (
         f" (over the trained {longest:.0f} s)" if p["period_s"] > longest else "")
     return (f"proposal {p['proposal']} (episode step {p['episode_step']}, goal {e['name']}): "
-            f"spacing {1e6 * v['bunch_spacing']:.1f} um (goal {1e6 * g['bunch_spacing']:.1f}), "
-            f"drive sigma_z {1e6 * v['drive_sigma_z']:.1f} um (goal {1e6 * g['drive_sigma_z']:.1f}) | "
+            + ", ".join(f"{LABELS.get(k, k)} {1e6 * v[k]:.1f} um (goal {1e6 * g[k]:.1f})"
+                        for k in [q["key"] for q in policy().manifest["goals"]]) + " | "
             f"{change}{small} | net {net}{period}" + ("" if p["armed"] else " | shadow: not written")
             + "".join(f" | {k} moved by others {m:+.3f} deg since our last write" for k, m in p["external"].items()
                       if abs(m) > 1e-3))
