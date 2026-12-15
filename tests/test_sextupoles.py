@@ -191,6 +191,7 @@ def test_write_test(sext, monkeypatch):
     assert abs(actuate.state()["net"]["mover"]["S2EL_y"]) < 1e-9        # the setpoint put back all the same
     assert sextupoles.write_tests(["S2EL_y", "S1ER_y"]) == []           # each left out, the next still tried
     epics.caput("SIM:MOVERS:FROZEN", 0, wait=True)
+    time.sleep(1)                                               # the stand-in's pots take a tick to follow again
     assert sextupoles.write_tests(["S2EL_y", "S1ER_y"]) == ["S2EL_y", "S1ER_y"]
 
 
@@ -230,8 +231,9 @@ def test_coupling_pairs(sext, monkeypatch):
 
 @needs_daq
 def test_calibration_resumes_after_a_hold(sext):
-    """A scan that raises mid-calibration: the movers go back to the start, and calibrate(resume=...) continues with
-    the next scan, keeping the earlier ones; the result is the same response."""
+    """A scan that raises mid-calibration: nothing more is written (the movers stay at that design point), back()
+    returns to the start when called, and calibrate(resume=...) continues with the next scan, keeping the earlier
+    ones; the result is the same response."""
     actuate.arm("test", movers=True, lps=False)
     start = actuate.mover_setpoints()
     beam = Beam(np.zeros(len(sextupoles.FEATURES)), start)
@@ -239,13 +241,17 @@ def test_calibration_resumes_after_a_hold(sext):
 
     def flaky():
         calls["n"] += 1
-        if calls["n"] == 7:
+        if calls["n"] == 6:                                   # at a design point
             raise RuntimeError("scan held")
         return beam()
 
     with pytest.raises(RuntimeError, match="scan held"):
         sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
+    assert any(abs(v) > 0.1 for v in actuate.state()["net"]["mover"].values())      # where it stopped
+    sextupoles.back()
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
+    with pytest.raises(RuntimeError, match="no procedure"):
+        sextupoles.back()
     progress = sorted((session.DATA / session.SHIFT / "slice").glob("calibration_progress_*.json"))[-1]
     cal = sextupoles.calibrate(flaky, resume=str(progress))
     assert len(cal["scans"]) == 2 + 8 + 1 + 2

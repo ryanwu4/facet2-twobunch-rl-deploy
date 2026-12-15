@@ -20,6 +20,7 @@ coordinate is its net move from the arm point, in mm.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import time
@@ -134,6 +135,33 @@ def verdict(scans: list, target: np.ndarray, noise: np.ndarray, weight: np.ndarr
     return "move"
 
 
+_stopped: list = []      # the procedure that stopped early and how to return to its start, for back()
+
+
+@contextlib.contextmanager
+def _returning(name: str, restore):
+    """Run a procedure's moves. At its normal end, restore() (back to where it started). If it stops early (a scan
+    held, a write refused, Ctrl-C), nothing more is written: the movers and strengths stay where they are, and back()
+    returns to the start when you call it (Ryan 12-14: as undo_all(), your call)."""
+    try:
+        yield
+    except BaseException:
+        _stopped[:] = [(name, restore)]
+        print(f"{name} stopped: nothing more written, the movers and strengths stay where they are. "
+              "sextupoles.back() returns to where it started")
+        raise
+    restore()
+
+
+def back() -> None:
+    """Return to where the procedure that last stopped early started. Needs the session still armed."""
+    if not _stopped:
+        raise RuntimeError("no procedure stopped early since the last back()")
+    name, restore = _stopped.pop()
+    restore()
+    print(f"back where {name} started")
+
+
 def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: int = 4,
               limit_mm: float | None = None, resume: str | None = None, axes: list[str] | None = None) -> dict:
     """Measure the response of the features to the seven axes about the present point. Two base scans, then the design
@@ -194,19 +222,17 @@ def _calibrate(measure, progress: dict, path) -> dict:
     """calibrate()'s scans from the first not yet taken, the progress saved after each; then the fit."""
     rows, points = progress["rows"], progress["points"]
     try:
-        for n, (kind, x) in enumerate(points[len(rows):], len(rows) + 1):
-            go_to(x)
-            m = measure()
-            rows.append({"kind": kind, "t": time.time() - progress["t0"], "x": x, **m})
-            path.write_text(json.dumps(progress, default=float))
-            print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}")
+        with _returning("the calibration", lambda: go_to(progress["start"])):
+            for n, (kind, x) in enumerate(points[len(rows):], len(rows) + 1):
+                go_to(x)
+                m = measure()
+                rows.append({"kind": kind, "t": time.time() - progress["t0"], "x": x, **m})
+                path.write_text(json.dumps(progress, default=float))
+                print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}")
     except BaseException:
         print(f"calibration stopped after {len(rows)} of {len(points)} scans; to go on: calibrate(measure, "
               f"resume={session.relative(path)!r})")
         raise
-    finally:
-        if actuate.state()["armed"] and "mover" in actuate.state()["write"]:
-            go_to(progress["start"])
     cal = fit(rows, progress.get("axes", list(AXES)), progress["centre"])
     cal.update(start=progress["start"], centre=progress["centre"], steps=progress["steps"], runs=progress["runs"])
     cal["path"] = str(session.save_record("slice", "calibration", cal))
@@ -418,12 +444,9 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     home = where()                                      # every trial starts and ends here
     bases = [measure()]
     approved, trials = set(), []
-    try:
+    with _returning("the return test", lambda: go_to(home)):
         _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first,
                 axes or list(AXES))
-    finally:
-        if actuate.state()["armed"] and "mover" in actuate.state()["write"]:
-            go_to(home)
     return trials
 
 
@@ -500,7 +523,7 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
         raise RuntimeError("strength test declined")
     rows, t0 = [], time.time()
     progress = session.new_path("slice", "strength_test_progress", ".json")     # the rows so far, if it stops early
-    try:
+    with _returning("the strength test", lambda: strengths_to({m: 0.0 for m in magnets})):
         for n, (kind, row) in enumerate(points, 1):
             x = {m: 0.0 if row is None else float(row[j] * step) for j, m in enumerate(magnets)}
             strengths_to(x)
@@ -511,12 +534,6 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
             print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}" + (f", spacing {lps['spacing_um']:.1f} um, drive "
                                                                     f"sigma_z {lps['drive_sigma_z_um']:.1f} um"
                                                                     if lps else ""))
-    finally:                                        # restored however it ends (Ryan 12-14), while still armed
-        if actuate.state()["armed"] and "strength" in actuate.state()["write"]:
-            strengths_to({m: 0.0 for m in magnets})
-        else:
-            print("not armed for strengths any more (a failed write disarms): restore them with undo_all() after "
-                  "arming, or by hand from the ledger")
     test = fit(rows, magnets, {m: 0.0 for m in magnets}, FEATURES + CURVATURE)
     if read_lps is not None and all(r["lps"] for r in rows):
         X = np.column_stack([np.ones(len(rows)), [[r["x"][m] for m in magnets] for r in rows]])
@@ -585,13 +602,13 @@ def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0) ->
     pairs = [("S2_common_x", h_mm), ("L1", l1_deg)]
     net = actuate.state()["net"]                        # the levels are about where the movers and L1 are now
     base = {**{m: net.get("mover", {}).get(m, 0.0) for m in pvs.S2_COMMON}, "L1": net.get("L1", 0.0)}
-    try:
+    def restore():
+        _common_to(0.0, base)
+        if "L1" in actuate.state()["write"]:
+            _l1_to(0.0, base)
+
+    with _returning("the coupling pairs", restore):
         _pairs(measure, read_lps, pairs, out, base)
-    finally:
-        if actuate.state()["armed"]:
-            _common_to(0.0, base)
-            if "L1" in actuate.state()["write"]:
-                _l1_to(0.0, base)
     out["path"] = str(session.save_record("slice", "coupling_pairs", out))
     return out
 
@@ -640,6 +657,10 @@ def _pairs(measure, read_lps, pairs, out, base) -> None:
                              f"per {'mm' if name != 'L1' else 'deg'}" if per else "no LPS slope (a reading missing)"))
 
 
+LOSS = 0.8              # a scan's transmission (BPM 3218 / 2445 charge, median) below this share of the kernel's first
+_transmission: list = []    # scan's holds: beam lost after the jaws (toroid 2452, the design's signal, is dead 12-14)
+
+
 def slice_measure(settings: dict | None = None) -> dict:
     """One automatic slice scan (slicescan.scan), as calibrate(), correct(), return_test() and the others take it: its
     features, J and record; its figure saved next to the record (for the monitor), not drawn here."""
@@ -648,6 +669,11 @@ def slice_measure(settings: dict | None = None) -> dict:
     from . import slicescan, viz
 
     scan = slicescan.scan(settings)
+    through = scan.record["transmission"]
+    if _transmission and through < LOSS * _transmission[0]:     # beam lost after the jaws: hold (Ryan 12-14)
+        raise slicescan.ScanHold(f"transmission {through:.2f}, below {LOSS:.0%} of this kernel's first scan "
+                                 f"({_transmission[0]:.2f}): beam loss; sextupoles._transmission.clear() to start anew")
+    _transmission[:] = _transmission or [through]
     fig = viz.slice_scan(scan.record, scan.shots, scan.objective)
     fig.savefig(session.local(scan.path).with_suffix(".png"))
     plt.close(fig)
