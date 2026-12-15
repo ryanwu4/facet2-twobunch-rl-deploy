@@ -88,6 +88,24 @@ def policy() -> controller.Policy:
     return _policy
 
 
+def use_policy(name: str) -> controller.Policy:
+    """Run with the policy `name` (a folder in policies/) from now on, loaded and checked as policy() does. The same
+    name again changes nothing; another name is refused inside an episode (end_episode() first). The console's
+    settings cell calls it with POLICY."""
+    global POLICY, _policy
+    if name == POLICY and _policy is not None:
+        return _policy
+    if _episode is not None:
+        raise RuntimeError(f"an episode is running with {POLICY}: end_episode() before switching to {name}")
+    previous = POLICY, _policy
+    POLICY, _policy = name, None
+    try:
+        return policy()
+    except Exception:
+        POLICY, _policy = previous
+        raise
+
+
 def pre_shift(entered: dict) -> dict:
     """The policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
     checklist, saved as the session's record (logs/session_<time>.json) and printed one line per item.

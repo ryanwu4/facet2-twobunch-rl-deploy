@@ -605,3 +605,19 @@ def test_pre_shift_record(replay, capsys):
     assert rows["S2ER (2335) mover x pot readback, mm"]["inside"] is False
     [saved] = session.folder("logs").glob("session_*.json")
     assert json.loads(saved.read_text())["entered"] == entered and "OUTSIDE" in capsys.readouterr().out
+
+
+def test_use_policy_switches_by_name_and_not_inside_an_episode(monkeypatch):
+    monkeypatch.setattr(advise, "POLICY", advise.POLICY)
+    monkeypatch.setattr(advise, "_policy", None)
+    first = advise.use_policy(advise.POLICY)
+    assert advise.use_policy(advise.POLICY) is first                     # the same name: nothing changes
+    with pytest.raises(FileNotFoundError):
+        advise.use_policy("no_such_policy")
+    assert advise.policy() is first                                      # a failed switch keeps the old policy
+    advise._episode = {"goal": "A"}
+    try:
+        with pytest.raises(RuntimeError):
+            advise.use_policy("another_policy")
+    finally:
+        advise._episode = None
