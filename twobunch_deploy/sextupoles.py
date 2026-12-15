@@ -157,8 +157,9 @@ def back() -> None:
     """Return to where the procedure that last stopped early started. Needs the session still armed."""
     if not _stopped:
         raise RuntimeError("no procedure stopped early since the last back()")
-    name, restore = _stopped.pop()
+    name, restore = _stopped[-1]
     restore()
+    _stopped.clear()                # only once it is back: a return that fails part way can be called again
     print(f"back where {name} started")
 
 
@@ -170,9 +171,10 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     full step kept), and the shift is undone with the rest. Fits each feature as intercept + R x + drift t over all
     scans. Needs a session armed with movers. Returns and saves the calibration.
 
-    The scans are saved as they come (slice/calibration_progress_<time>.json). However it stops (a scan held, a write
-    refused, Ctrl-C), it goes back to its start if still armed, and says how to go on: calibrate(measure,
-    resume=<that file>) continues with the next scan, the earlier ones kept."""
+    The scans are saved as they come (slice/calibration_progress_<time>.json). If it stops early (a scan held, a write
+    refused, Ctrl-C), nothing more is written: the movers stay at the point it stopped at (back() returns to its
+    start), and it says how to go on: calibrate(measure, resume=<that file>) continues with the next scan, the earlier
+    ones kept."""
     if resume is not None:
         progress = json.loads(session.local(resume).read_text())
         return _calibrate(measure, progress, session.local(resume))
@@ -440,8 +442,8 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
     every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
     first trial if `approve_first`); back to where it started. A trial's score is its scans to within tolerance (or its
-    stop), its final miss and J. Returns the trials, each also saved. However it stops, it goes back to where it
-    started if still armed."""
+    stop), its final miss and J. Returns the trials, each also saved. If it stops early, nothing more is written: the
+    movers stay where they are, and back() returns to where it started."""
     rng = np.random.default_rng(seed)
     home = where()                                      # every trial starts and ends here
     bases = [measure()]
@@ -711,7 +713,11 @@ def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_po
         tcav(True)
         try:
             for _ in range(tries):
-                r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                try:
+                    r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                except advise.ACQUISITION_ERRORS as err:        # no frames, a readback that didn't answer: as in
+                    print(f"LPS step failed ({err}): another step")     # advise.run(), no reading, another step
+                    continue
                 if advise.values(r) is not None:
                     return {**r.record["reading"], "path": r.path}
                 print("LPS reading not valid: another step")

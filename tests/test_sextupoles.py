@@ -262,6 +262,13 @@ def test_calibration_resumes_after_a_hold(sext):
     with pytest.raises(RuntimeError, match="scan held"):
         sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
     assert any(abs(v) > 0.1 for v in actuate.state()["net"]["mover"].values())      # where it stopped
+    go_to = sextupoles.go_to
+    sextupoles.go_to = lambda x: (_ for _ in ()).throw(actuate.NotArrived("a pot didn't follow"))
+    try:
+        with pytest.raises(actuate.NotArrived):         # a return that fails keeps its entry: back() can be called again
+            sextupoles.back()
+    finally:
+        sextupoles.go_to = go_to
     sextupoles.back()
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     with pytest.raises(RuntimeError, match="no procedure"):
@@ -326,13 +333,23 @@ def test_lps_reader(monkeypatch):
     monkeypatch.setattr(machine, "get", lambda name: tcav[0])
     good = type("R", (), {"record": {"reading": {"spacing_um": 150.0, "drive_sigma_z_um": 30.0}}, "path": "p"})
     bad = type("R", (), {"record": {"reading": None}, "path": "q"})
-    queue = iter([bad, good, bad, bad])
-    monkeypatch.setattr(advise, "step", lambda *a, **k: steps.append(1) or next(queue))
+    queue = iter([bad, good, bad, bad, session.NoFrames("no frames"), good])
+
+    def step(*a, **k):
+        steps.append(1)
+        r = next(queue)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(advise, "step", step)
     monkeypatch.setattr(advise, "values", lambda r: r.record["reading"])
     read = sextupoles.lps_reader(None, 1.0, tries=2)
     assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
     assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
     assert read() is None and len(steps) == 4 and tcav[0] == 0.0
+    answers = iter([20.0, 0.0])
+    assert read()["path"] == "p" and len(steps) == 6 and tcav[0] == 0.0      # a step with no frames: another, not a stop
 
 
 @needs_daq
