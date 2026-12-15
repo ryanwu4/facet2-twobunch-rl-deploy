@@ -66,7 +66,7 @@ def test_valley_and_band_stats():
     offset = x[200:240].mean() - x[100:120].mean()
     assert stats == pytest.approx({
         "cut_row": valley.cut, "witness_low": True, "x_d": x[200:240].mean(), "x_w": x[100:120].mean(),
-        "var_d": x[200:240].var(), "frac_d": 3200 / 3600, "edge_frac": 0, "off_cut_hi": offset,
+        "var_d": x[200:240].var(), "var_w": x[100:120].var(), "frac_d": 3200 / 3600, "edge_frac": 0, "off_cut_hi": offset,
         "off_cut_lo": offset})
     # one band: no valley; a cut past every row: no witness band
     assert screen.valley(image[80:].sum(axis=1)).cut is None
