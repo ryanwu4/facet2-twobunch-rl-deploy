@@ -60,6 +60,9 @@ class Proposer:
                                  "four S1 columns' signs read from it")
             with np.load(folder / "grid_prior.npz") as g:
                 Rg = g["R"]
+            if np.shape(R_model) != Rg.shape:
+                raise ValueError(f"{name} needs the response on all of {self.axes}: this one is "
+                                 f"{np.shape(R_model)} (an axis left out of the calibration)")
             s1 = [k for k, a in enumerate(self.axes) if a.startswith("S1")]
             Rw = np.asarray(R_model, float) / self.sig[:, None]
             self.bits = np.sign((Rw * (Rg / self.sig[:, None])).sum(0))[s1]
