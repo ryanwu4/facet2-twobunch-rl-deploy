@@ -27,7 +27,7 @@ from caproto.server import PVGroup, pvproperty, run
 
 from conftest import (BEAM_STAND_IN, DRIFT_STAND_IN, MODES, PER_SHOT, SLICE_STAND_IN, SLOW_STAND_IN, constant_values,
                       magnet_values, per_shot_values, tcav_readbacks)
-from twobunch_deploy import pvs, screen
+from twobunch_deploy import actuate, pvs, screen
 
 path, first, last = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 with h5py.File(path) as f:
@@ -41,7 +41,9 @@ phases = {**{name: ChannelDouble(value=0.0) for name in PER_SHOT},
           **{name: ChannelDouble(value=value) for name, value in
              {**constant_values(), **DRIFT_STAND_IN, **BEAM_STAND_IN, **SLOW_STAND_IN, **magnets}.items()},
           **{bdes: ChannelDouble(value=magnets[bact] + (4.5 if magnet == "S2ER" else 0.0))     # S2ER: BACT reads
-             for magnet, (bdes, bact, _) in pvs.STRENGTHS.items()}}                            # 4.5 kG off (12-14)
+             for magnet, (bdes, bact, _) in pvs.STRENGTHS.items()},                            # 4.5 kG off (12-14)
+          **{roll: ChannelDouble(value=0.0) for roll in pvs.MOVER_ROLL.values()},
+          **{ok: ChannelDouble(value=1.0) for ok in pvs.MOVER_OK.values()}}
 
 T = screen.TRAINED
 sensor = np.full((last - first, 964, 1292), 31, "int16")                  # 31: the live dark level
@@ -110,14 +112,22 @@ START = {name: phases[name].value for pair in pvs.MOVER_AXES.values() for name i
 class Movers(PVGroup):
     """The sextupole movers' pots follow their setpoints' changes at 1 mm/s, keeping their stand-in offsets (+0.1 mm),
     as the GUI in SERVER mode moves the movers; a nonzero SIM:MOVERS:FROZEN stops them, as a GUI that isn't in SERVER
-    mode."""
+    mode. As the GUI, a mover whose (x, y, roll) setpoint its cams can't reach (actuate.cam_margin) stays where it is,
+    its setpoint OK flag 0 until a reachable setpoint comes."""
     frozen = pvproperty(name="SIM:MOVERS:FROZEN", value=0)
 
     @frozen.scan(period=0.1)
     async def frozen(self, instance, async_lib):
         if instance.value:
             return
-        for setpoint, pot in pvs.MOVER_AXES.values():
+        for axis, (setpoint, pot) in pvs.MOVER_AXES.items():
+            magnet = axis.split("_")[0]
+            x, y = (phases[pvs.MOVER_AXES[f"{magnet}_{u}"][0]].value for u in "xy")
+            ok = actuate.cam_margin(x, y, phases[pvs.MOVER_ROLL[magnet]].value) <= 1e-9
+            if phases[pvs.MOVER_OK[magnet]].value != ok:
+                await phases[pvs.MOVER_OK[magnet]].write(float(ok))
+            if not ok:
+                continue
             target = START[pot] + (phases[setpoint].value - START[setpoint])     # exactly the start value when back
             gap = target - phases[pot].value
             if gap:
