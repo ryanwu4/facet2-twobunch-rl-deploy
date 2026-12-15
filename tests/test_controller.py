@@ -10,6 +10,8 @@ from twobunch_deploy import advise, controller
 
 NAME = "nf_screen_full_s0"
 SHIPPED = [NAME, "lpsw_witness_s1"]                     # every policy the console's POLICY can name
+# the reading columns of an export without the witness length (nf_screen_full_s0 and earlier)
+LEGACY_READING = ("bunch_spacing", "drive_sigma_z", "drive_charge_fraction", "screen_valid_deployed")
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +43,8 @@ def test_inputs_reproduce_the_training_env(shipped):
                                                  "step_scale") if f"{k}_{i}" in e.files}
                     for i in range(sum(f.startswith("goals_") for f in e.files))]
     for e in episodes:
-        readings = [dict(zip(controller.READING, r)) for r in e["readings"]]
+        keys = controller.READING if e["readings"].shape[1] == len(controller.READING) else LEGACY_READING
+        readings = [dict(zip(keys, r)) for r in e["readings"]]
         goal = {g["key"]: v for g, v in zip(m["goals"], e["goals"])}
         episode = controller.Episode(policy, goal, readings[0], step_scale=e.get("step_scale"))
         # the env works in float32: a sigma_z goal error (log10, / 0.0414) is resolved to about 1e-5
