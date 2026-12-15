@@ -9,6 +9,7 @@ import pytest
 from twobunch_deploy import advise, controller
 
 NAME = "nf_screen_full_s0"
+SHIPPED = [NAME, "lpsw_witness_s1"]                     # every policy the console's POLICY can name
 
 
 @pytest.fixture(scope="module")
@@ -16,19 +17,26 @@ def policy():
     return controller.Policy(NAME)
 
 
-def test_runner_reproduces_the_torch_policy(policy):
-    with np.load(controller.POLICIES / NAME / "reference.npz") as ref:
+@pytest.fixture(scope="module", params=SHIPPED)
+def shipped(request):
+    return controller.Policy(request.param)
+
+
+def test_runner_reproduces_the_torch_policy(shipped):
+    policy = shipped
+    with np.load(controller.POLICIES / policy.manifest["name"] / "reference.npz") as ref:
         actions = np.array([policy.act(x.astype(float)) for x in ref["inputs"]])
         np.testing.assert_allclose(actions, ref["actions"], atol=1e-5)
     assert np.abs(actions).max() > 0.9                  # the reference reaches the saturated range
 
 
-def test_inputs_reproduce_the_training_env(policy):
+def test_inputs_reproduce_the_training_env(shipped):
     """Episodes of the training env with the policy's actions, declined ones (0) and a run at full scale that the budget
     clips, at a session step setting: the change of each action (an L2 change under MIN_L2_MOVE isn't written, as in
     advise.apply()) and the inputs after it. An episode that ended unreadable is shorter: the runner holds there."""
+    policy = shipped
     m = policy.manifest
-    with np.load(controller.POLICIES / NAME / "episodes.npz") as e:
+    with np.load(controller.POLICIES / m["name"] / "episodes.npz") as e:
         episodes = [{k: e[f"{k}_{i}"] for k in ("goals", "readings", "actions", "changes", "inputs", "budget",
                                                  "step_scale") if f"{k}_{i}" in e.files}
                     for i in range(sum(f.startswith("goals_") for f in e.files))]

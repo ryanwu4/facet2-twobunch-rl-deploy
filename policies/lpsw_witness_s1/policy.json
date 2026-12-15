@@ -1,0 +1,209 @@
+{
+ "name": "lpsw_witness_s1",
+ "source": {
+  "logdir": "logs/2026-12-14/lpsw/lpsw_witness_s1",
+  "checkpoint": "final_policy.pt",
+  "checkpoint_sha256": "a34df3c7a2a493037829119ceba95155ebc0e635ffd2a9adea1e8f0d0d91469e",
+  "run_git_hash": "5602f2d20bb49b212e0e627178f04940c2ecb255",
+  "run_git_dirty": false
+ },
+ "exported": {
+  "time": "2026-12-15T01:17:45-08:00",
+  "exporter_git_hash": "f71afa6788429213afbd4df0b43e96433b6de5b8",
+  "torch": "2.11.0+cu130"
+ },
+ "controls": [
+  "L1PhaseSet",
+  "L2PhaseSet"
+ ],
+ "action_step": [
+  0.25,
+  0.3
+ ],
+ "actuators": [
+  "direct",
+  "direct"
+ ],
+ "blocks": [
+  {
+   "name": "cumulative_change",
+   "size": 2
+  },
+  {
+   "name": "features",
+   "size": 4
+  },
+  {
+   "name": "goal_error",
+   "size": 2
+  },
+  {
+   "name": "error_trend",
+   "size": 2
+  },
+  {
+   "name": "last_action",
+   "size": 2
+  },
+  {
+   "name": "gain_estimate",
+   "size": 2
+  },
+  {
+   "name": "history",
+   "size": 90
+  },
+  {
+   "name": "step_scale",
+   "size": 2
+  }
+ ],
+ "inputs": 106,
+ "features": [
+  {
+   "key": "bunch_spacing",
+   "transform": "identity",
+   "mean": 0.00016420458981528937,
+   "std": 0.00023174012377432637
+  },
+  {
+   "key": "witness_sigma_z",
+   "transform": "log10",
+   "mean": -4.374753267672803,
+   "std": 0.3032504259411972
+  },
+  {
+   "key": "spacing_goal",
+   "transform": "identity",
+   "mean": 0.00016420458981528937,
+   "std": 0.00023174012377432637
+  },
+  {
+   "key": "witness_sigma_z_goal",
+   "transform": "log10",
+   "mean": -4.374753267672803,
+   "std": 0.3032504259411972
+  }
+ ],
+ "goals": [
+  {
+   "key": "bunch_spacing",
+   "goal_key": "spacing_goal",
+   "transform": "identity",
+   "scale": 1e-05
+  },
+  {
+   "key": "witness_sigma_z",
+   "goal_key": "witness_sigma_z_goal",
+   "transform": "log10",
+   "scale": 0.0414
+  }
+ ],
+ "history": 16,
+ "episode_length": 128,
+ "network": [
+  {
+   "type": "linear",
+   "weight": "w0",
+   "bias": "b0"
+  },
+  {
+   "type": "elu"
+  },
+  {
+   "type": "layernorm",
+   "weight": "w2",
+   "bias": "b2",
+   "eps": 1e-05
+  },
+  {
+   "type": "linear",
+   "weight": "w3",
+   "bias": "b3"
+  },
+  {
+   "type": "elu"
+  },
+  {
+   "type": "layernorm",
+   "weight": "w5",
+   "bias": "b5",
+   "eps": 1e-05
+  },
+  {
+   "type": "linear",
+   "weight": "w6",
+   "bias": "b6"
+  },
+  {
+   "type": "tanh"
+  }
+ ],
+ "envelope": {
+  "step_period_s": [
+   20.0,
+   45.0
+  ],
+  "kept_frames_per_polarity": [
+   15,
+   35
+  ],
+  "budget_deg": {
+   "L1PhaseSet": [
+    1.0,
+    3.0
+   ],
+   "L2PhaseSet": [
+    1.5,
+    4.0
+   ]
+  },
+  "step_scale": {
+   "L1PhaseSet": [
+    0.3,
+    1.5
+   ],
+   "L2PhaseSet": [
+    0.3,
+    1.5
+   ]
+  },
+  "spacing_goal_m": [
+   0.0001,
+   0.0004
+  ],
+  "witness_sigma_z_goal_m": [
+   1.3896432392357383e-05,
+   4.9034581024898216e-05
+  ],
+  "tcav_MV": [
+   18.0,
+   32.0
+  ],
+  "streak_calibration_error": 0.1,
+  "ff_quad_fraction": {
+   "Q5FF": 0.15,
+   "Q4FF": 0.15,
+   "Q3FF": 0.15,
+   "Q2FF": 0.15,
+   "Q1FF": 0.05,
+   "Q0FF": 0.15
+  },
+  "sextupole_fraction": 0.49407114624505927,
+  "mover_mm": 1.5,
+  "charge_nC": [
+   1.6,
+   2.2
+  ],
+  "delay_ps": [
+   7.0,
+   11.5
+  ],
+  "feedbacks": {
+   "PREQ (BC11 bunch length)": "off",
+   "LI12-14 bunch-length trim": "off",
+   "energy": "on"
+  },
+  "witness": "trailing"
+ }
+}
