@@ -7,7 +7,8 @@ import pytest
 
 from twobunch_deploy import sextupoles, sx_rl
 
-POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2"]   # Kalman alone; + network; network alone (x2)
+POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2",
+            "sx_movers_sign_v1"]     # Kalman alone; + network; network alone (x2); network alone + the S1 signs of its R
 CASES = [(p, prior) for p in POLICIES for prior in ("", "_gridprior")       # prior "": the picked state's model;
          if (sx_rl.POLICIES / p / f"reference{prior}.json").exists()]      # "_gridprior": R_model None
 
@@ -50,3 +51,8 @@ def test_replays_the_reference(policy, k, prior):
             p.observe(a["dx"], a["df"], bool(a["worse"]))
             steps.append(("move", a["dx"], a["df"], bool(a["worse"])))
     assert proposals > 0
+
+
+def test_sign_policy_needs_a_response():
+    with pytest.raises(ValueError, match="calibration"):
+        sx_rl.Proposer("sx_movers_sign_v1", None, np.ones(len(sextupoles.FEATURES)))
