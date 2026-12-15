@@ -157,8 +157,9 @@ def back() -> None:
     """Return to where the procedure that last stopped early started. Needs the session still armed."""
     if not _stopped:
         raise RuntimeError("no procedure stopped early since the last back()")
-    name, restore = _stopped.pop()
+    name, restore = _stopped[-1]
     restore()
+    _stopped.clear()                # only once it is back: a return that fails part way can be called again
     print(f"back where {name} started")
 
 

@@ -255,6 +255,13 @@ def test_calibration_resumes_after_a_hold(sext):
     with pytest.raises(RuntimeError, match="scan held"):
         sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
     assert any(abs(v) > 0.1 for v in actuate.state()["net"]["mover"].values())      # where it stopped
+    go_to = sextupoles.go_to
+    sextupoles.go_to = lambda x: (_ for _ in ()).throw(actuate.NotArrived("a pot didn't follow"))
+    try:
+        with pytest.raises(actuate.NotArrived):         # a return that fails keeps its entry: back() can be called again
+            sextupoles.back()
+    finally:
+        sextupoles.go_to = go_to
     sextupoles.back()
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     with pytest.raises(RuntimeError, match="no procedure"):
