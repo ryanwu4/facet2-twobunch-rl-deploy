@@ -14,8 +14,10 @@ Each DAQ frame (TEST_15668's, at the trained ROI) sits at its ROI in a sensor of
 serves the mode's ROI of that sensor: in "roi" mode, exactly the DAQ's raw arrays. Frames are served as the
 flat array the camera publishes, as 16-bit integers (the live type). Just before each frame, the IOC
 publishes the TCAV readbacks and the PER_SHOT PVs of its shot (conftest.tcav_readbacks, per_shot_values) with the
-frame's timestamp; a frame without a shot gets none. The other L1 and L2 PVs keep their value. The test sets the
-addresses and ports through the environment, all on 127.0.0.1.
+frame's timestamp; a frame without a shot gets none. The other L1 and L2 PVs keep their value. The TCAV enable and
+phase setpoint follow the toggler's writes during the step (TOGGLER), each with its frame's timestamp; a mode begins
+with the writes before its first frame. The test sets the addresses and ports through the environment, all on
+127.0.0.1.
 """
 import asyncio
 import sys
@@ -72,6 +74,12 @@ def readback(key):
 settings = {name: readback(name.rsplit(":", 1)[1]) for name in pvs.CAMERA_SETTINGS}
 # the slice scans' PVs no other stand-in serves, a constant each (their own tests use slice_ioc.py)
 phases.update({name: ChannelDouble(value=value) for name, value in SLICE_STAND_IN.items() if name not in phases})
+# The toggler's writes of the TCAV enable and phase setpoint during the DAQ step, which TEST_15668 doesn't record:
+# {frame: (enable, setpoint)} at the frames of step 8 where the phase readback leaves +-90 (or +-88: this toggler, like
+# jinseop's on srv01, sets the next polarity 2 deg short in the off windows), an off switch where it then settles at the
+# other sign. The step begins in an off window, taken to have begun 2 s before its first frame.
+TOGGLER = {7: (1, -90.0), 42: (0, 88.0), 70: (1, 90.0), 102: (0, -88.0), 127: (1, -90.0)}
+toggler = {(step_stamps[0][0] - 2, step_stamps[0][1]): (0, -88.0), **{step_stamps[i]: w for i, w in TOGGLER.items()}}
 
 
 class Camera(PVGroup):
@@ -79,15 +87,25 @@ class Camera(PVGroup):
                        max_length=1292 * 964, read_only=True)
     amplitude = pvproperty(name=pvs.TCAV_AMPLITUDE, dtype=float, value=0.0, read_only=True)
     phase = pvproperty(name=pvs.TCAV_PHASE, dtype=float, value=0.0, read_only=True)
+    enable = pvproperty(name=pvs.TCAV_ENABLE, dtype=ChannelType.ENUM, enum_strings=["Disabled", "Enabled"],
+                        value="Disabled", read_only=True)
+    setpoint = pvproperty(name=pvs.TCAV_PHASE_SETPOINT, dtype=float, value=-88.0, read_only=True)
+
+    async def switch(self, stamp):
+        """The toggler's writes at `stamp` (toggler), with that timestamp."""
+        await self.enable.write(toggler[stamp][0], timestamp=stamp)
+        await self.setpoint.write(toggler[stamp][1], timestamp=stamp)
 
     async def publish(self, frame, stamp):
-        """The TCAV and L1 readbacks of the frame's shot, if it has one, then the frame, all with the frame's timestamp
-        ((EPICS seconds, nanoseconds): exact)."""
+        """The TCAV and L1 readbacks of the frame's shot, if it has one, and the toggler's writes at the frame, then the
+        frame, all with the frame's timestamp ((EPICS seconds, nanoseconds): exact)."""
         if (pulse_id := stamp[1] & 0x1ffff) in tcav:
             await self.amplitude.write(tcav[pulse_id][0], timestamp=stamp)
             await self.phase.write(tcav[pulse_id][1], timestamp=stamp)
             for name, value in per_shot[pulse_id].items():
                 await phases[name].write(value, timestamp=stamp)
+        if stamp in toggler:
+            await self.switch(stamp)
         await self.image.write(frame, timestamp=stamp)
 
     @image.startup
@@ -98,6 +116,8 @@ class Camera(PVGroup):
                 await channel.write(camera[name.rsplit(":", 1)[1]])
             data, times = ((step_frames.reshape(len(step_frames), -1), step_stamps) if mode == "step"
                            else (frames(camera), stamps))
+            for stamp in [s for s in toggler if s < times[0]]:
+                await self.switch(stamp)
             await self.publish(data[0], times[0])
             print("ready", flush=True)
             await async_lib.library.sleep(2)

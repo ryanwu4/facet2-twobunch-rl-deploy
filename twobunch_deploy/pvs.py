@@ -336,6 +336,8 @@ READ: dict[str, str] = {
     **{name: f"DTOTR2 {what}" for name, what in CAMERA_SETTINGS.items()},
     TCAV_AMPLITUDE: "XTCAV amplitude readback, MV",
     TCAV_PHASE: "XTCAV phase readback, deg",
+    TCAV_ENABLE: "XTCAV enable (0 Disabled, 1 Enabled), written by the toggler",
+    TCAV_PHASE_SETPOINT: "XTCAV phase setpoint, deg, written by the toggler",
     **{name: f"{what}" for name, what in L1.items()},
     **{name: f"{what}" for name, what in L2.items()},
     **{name: f"{what}" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
