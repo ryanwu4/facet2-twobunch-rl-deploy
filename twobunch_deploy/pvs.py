@@ -37,6 +37,12 @@ CAMERA_SETTINGS = {
 # timestamped with the pulse: every camera frame (10 Hz) has its own.
 TCAV_AMPLITUDE = "TCAV:LI20:2400:A"
 TCAV_PHASE = "TCAV:LI20:2400:P"
+# The XTCAV's enable (an enum: 0 Disabled, 1 Enabled) and phase setpoint (deg), which Ryan Loney's toggler writes at
+# each switch: enable 0 turns the TCAV off for the beam and 1 back on, and the setpoint gives the polarity. Monitored
+# during each capture, where their updates time the switches (acquire.switch_tags). Both answered on srv01 on 11-02
+# (data/srv01/2026-11-02_S4/tcav_pv_check.txt) and 12-15, on ioc-li20-rf01 like the readbacks.
+TCAV_ENABLE = "TCAV:LI20:2400:C_1_TCTL"
+TCAV_PHASE_SETPOINT = "TCAV:LI20:2400:PDES"
 
 # L1: the LI11 klystrons 11 and 21. Monitored during each step's capture. FAST_PACTBR and FAST_AACTBR are the
 # phase and amplitude readbacks the DAQ records as FB:FAST_PACT and FB:FAST_AACT: BSA PVs, read at beam rate with the
