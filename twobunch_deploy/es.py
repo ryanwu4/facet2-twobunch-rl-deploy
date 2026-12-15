@@ -37,7 +37,8 @@ from .controller import transform
 # schedule with goal changes set decay_rate to 1 before use_goal: by step 100 the dither is down to 13 %.
 SETTINGS = {"k": 0.25, "oscillation_size": 0.35, "decay_rate": 0.98}
 SCALE = np.array([1.0, 1.5])            # deg, L1 and L2: the box the settings were tuned in (the default budget, 11-28)
-WEIGHTS = {"bunch_spacing": 1.0, "drive_sigma_z": 0.5}                 # the training reward's goal weights
+WEIGHTS = {"bunch_spacing": 1.0, "drive_sigma_z": 0.5,                # the training reward's goal weights;
+           "witness_sigma_z": 0.5}                                     # the witness policy's second goal (12-14)
 DT = 2 * np.pi / 10                     # Xopt: 2 pi / (10 x the highest dither frequency), which is 1 for two controls
 
 
