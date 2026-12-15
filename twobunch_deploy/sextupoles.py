@@ -135,7 +135,7 @@ def verdict(scans: list, target: np.ndarray, noise: np.ndarray, weight: np.ndarr
 
 
 def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: int = 4,
-              limit_mm: float | None = None, resume: str | None = None) -> dict:
+              limit_mm: float | None = None, resume: str | None = None, axes: list[str] | None = None) -> dict:
     """Measure the response of the features to the seven axes about the present point. Two base scans, then the design
     rows (+-steps on every axis at once) with a base scan after every `base_every` rows, then two base scans; then back
     to the start. An axis whose levels would pass the movers' absolute limit has its centre shifted by just enough (the
@@ -148,7 +148,8 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     if resume is not None:
         progress = json.loads(session.local(resume).read_text())
         return _calibrate(measure, progress, session.local(resume))
-    steps = {**STEPS, **(steps or {})}
+    axes = axes or list(AXES)                       # an axis left out (its write test failed) isn't moved or fitted
+    steps = {a: h for a, h in {**STEPS, **(steps or {})}.items() if a in axes}
     limit = limit_mm if limit_mm is not None else actuate.state()["write"]["mover"]["absolute"]
     start = where()
     absolute = actuate.mover_setpoints()
@@ -170,10 +171,10 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
                     raise ValueError(f"{axis} +-{h} mm doesn't fit: {mover} would reach {position:+.3f} mm "
                                      f"(limit +-{limit}) or move {moved:+.3f} mm from the arm point (budget "
                                      f"+-{budget}); a smaller step for it")
-    shifted = {a: centre[a] - start[a] for a in AXES if abs(centre[a] - start[a]) > 1e-9}
+    shifted = {a: centre[a] - start[a] for a in axes if abs(centre[a] - start[a]) > 1e-9}
     if shifted:
         print("centre shifted from the limits: " + ", ".join(f"{a} {d:+.3f} mm" for a, d in shifted.items()))
-    D = design(runs)
+    D = design(runs, len(axes))
     points = [("base", None)] * 2
     for i, row in enumerate(D):
         points.append(("design", row))
@@ -182,10 +183,10 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     points += [("base", None)] * 2
     print(f"calibration: {len(points)} scans ({len(D)} design rows), steps "
           + ", ".join(f"{a} {h}" for a, h in steps.items()))
-    points = [(kind, {a: centre[a] + (0.0 if row is None else float(row[j] * steps[a])) for j, a in enumerate(AXES)})
+    points = [(kind, {a: centre[a] + (0.0 if row is None else float(row[j] * steps[a])) for j, a in enumerate(axes)})
               for kind, row in points]
     progress = {"start": start, "centre": centre, "steps": steps, "runs": runs, "points": points, "rows": [],
-                "t0": time.time()}
+                "t0": time.time(), "axes": axes}
     return _calibrate(measure, progress, session.new_path("slice", "calibration_progress", ".json"))
 
 
@@ -206,7 +207,7 @@ def _calibrate(measure, progress: dict, path) -> dict:
     finally:
         if actuate.state()["armed"] and "mover" in actuate.state()["write"]:
             go_to(progress["start"])
-    cal = fit(rows, list(AXES), progress["centre"])
+    cal = fit(rows, progress.get("axes", list(AXES)), progress["centre"])
     cal.update(start=progress["start"], centre=progress["centre"], steps=progress["steps"], runs=progress["runs"])
     cal["path"] = str(session.save_record("slice", "calibration", cal))
     print(report(cal))
@@ -299,6 +300,9 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
     else:
         R, axes = np.array(R, float), axes or list(AXES)
         used = axes
+        if R.shape != (len(FEATURES), len(axes)):
+            raise ValueError(f"the response is {R.shape[0]} x {R.shape[1]} for {len(axes)} axes: pass the axes it was "
+                             "measured on (axes=cal['axes'])")
     tgt = np.array([(target or {}).get(f, 0.0) for f in FEATURES])
     limits = actuate.state()["write"]["mover"]
     lo, hi = _bounds(axes, limits)
@@ -399,7 +403,7 @@ def _bounds(axes: list[str], limits: dict) -> tuple[np.ndarray, np.ndarray]:
 
 
 def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None = None,
-                approve_first: bool = True) -> list[dict]:
+                approve_first: bool = True, axes: list[str] | None = None) -> list[dict]:
     """Blocks of return trials (Ryan 12-14). Needs a session armed with movers. Each block
     draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign, from where it starts) and runs every
     method of `methods`
@@ -415,17 +419,29 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     bases = [measure()]
     approved, trials = set(), []
     try:
-        _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first)
+        _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first,
+                axes or list(AXES))
     finally:
         if actuate.state()["armed"] and "mover" in actuate.state()["write"]:
             go_to(home)
     return trials
 
 
-def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first) -> None:
+def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first, axes) -> None:
+    lo, hi = _bounds(axes, actuate.state()["write"]["mover"])       # at home: each axis's room in the session's limits
+    room = {a: (home[a] - lo[i], hi[i] - home[a]) for i, a in enumerate(axes)}
     for block in range(blocks):
-        axes = [str(a) for a in rng.choice(list(AXES), DETUNE_AXES, replace=False)]
-        detune = {a: float(rng.choice([-1, 1]) * rng.uniform(*DETUNE_MM)) for a in axes}
+        detune = {}
+        for a in (str(a) for a in rng.permutation(axes)):           # the first DETUNE_AXES axes with room for it
+            size, sign = float(rng.uniform(*DETUNE_MM)), float(rng.choice([-1, 1]))
+            for s in (sign, -sign):                                 # the other way if this way has no room
+                if size <= room[a][1 if s > 0 else 0] and a not in detune:
+                    detune[a] = s * size
+            if len(detune) == DETUNE_AXES:
+                break
+        if len(detune) < DETUNE_AXES:
+            raise RuntimeError(f"no room for a detune of {DETUNE_MM} mm on {DETUNE_AXES} of {axes} within the "
+                               "session's mover limits from here")
         order = [str(m) for m in rng.permutation(list(methods))]
         print(f"block {block + 1}/{blocks}: detune " + ", ".join(f"{a} {d:+.3f}" for a, d in detune.items())
               + f" mm; order {order}")
@@ -435,7 +451,7 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             go_to({a: home[a] + d for a, d in detune.items()})
             given = methods[method]                 # a response, or the name of a policy in policies/ (sx_rl)
             out = correct(measure, None if isinstance(given, str) else given, noise, target=reference,
-                          target_scans=2, approve=approve_first and method not in approved,
+                          target_scans=2, approve=approve_first and method not in approved, axes=axes,
                           proposer=given if isinstance(given, str) else None)
             approved.add(method)
             last = out["history"][-1]
@@ -480,7 +496,10 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
             points.append(("base", None))
     points += [("base", None)] * 2
     print(f"strength test: {len(points)} settings, +-{step} kG on {', '.join(magnets)}")
+    if input("the session's first strength writes. Apply? y/N ").strip().lower() != "y":
+        raise RuntimeError("strength test declined")
     rows, t0 = [], time.time()
+    progress = session.new_path("slice", "strength_test_progress", ".json")     # the rows so far, if it stops early
     try:
         for n, (kind, row) in enumerate(points, 1):
             x = {m: 0.0 if row is None else float(row[j] * step) for j, m in enumerate(magnets)}
@@ -488,6 +507,7 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
             m = measure()
             lps = read_lps() if read_lps is not None else None
             rows.append({"kind": kind, "t": time.time() - t0, "x": x, "lps": lps, **m})
+            progress.write_text(json.dumps({"step": step, "rows": rows}, default=float))
             print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}" + (f", spacing {lps['spacing_um']:.1f} um, drive "
                                                                     f"sigma_z {lps['drive_sigma_z_um']:.1f} um"
                                                                     if lps else ""))
@@ -520,19 +540,41 @@ def write_test(axis: str = "S2EL_y", size: float = 0.15) -> list[dict]:
         raise RuntimeError("write test declined")
     here, mover = where()[axis], next(iter(AXES[axis]))
     pot0 = actuate._pots([mover])[mover]
-    out = go_to({axis: here + size})
-    end = time.time() + 10                          # the pot may still be closing the last 0.1 mm
-    while True:
-        moved = actuate._pots([mover])[mover] - pot0
-        if abs(moved - size * AXES[axis][mover]) <= 0.02 or time.time() > end:
-            break
-        time.sleep(0.2)
-    out += go_to({axis: here})
+    try:
+        out = go_to({axis: here + size})
+        end = time.time() + 10                      # the pot may still be closing the last 0.1 mm
+        while True:
+            moved = actuate._pots([mover])[mover] - pot0
+            if abs(moved - size * AXES[axis][mover]) <= 0.02 or time.time() > end:
+                break
+            time.sleep(0.2)
+    finally:                                        # the setpoint back where it was, also when the pot didn't follow
+        if actuate.state()["armed"] and abs(where()[axis] - here) > 1e-9:
+            try:
+                back = go_to({axis: here})
+            except actuate.NotArrived:              # a pot that never left reads as not arrived at the way back too
+                back = []
+    out += back
     if abs(moved - size * AXES[axis][mover]) > actuate.MOVER_TOL / 2:
         raise actuate.NotArrived(f"write test: {mover}'s pot moved {moved:+.3f} mm for a {size:+.3f} mm setpoint "
                                  "change: is the sextupole GUI in SERVER mode, is the mover stuck?")
     print(f"write test passed: {axis} moved {size:+.3f} mm and back, the pot followed ({moved:+.3f} mm)")
     return out
+
+
+def write_tests(axes: list[str] | None = None, size: float = 0.15) -> list[str]:
+    """write_test() on each of `axes` (all seven by default), each asked y/N; the axes that passed. One whose pot
+    doesn't follow is left out with its message (and its setpoint put back), and the rest go on: calibrate(),
+    correct() and return_test() take the list as `axes`."""
+    passed = []
+    for axis in axes or list(AXES):
+        try:
+            write_test(axis, size)
+            passed.append(axis)
+        except actuate.NotArrived as e:
+            print(f"{axis} LEFT OUT: {e}")
+    print(f"axes to use: {passed}")
+    return passed
 
 
 def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0) -> dict:
@@ -541,54 +583,61 @@ def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0) ->
     `l1_deg` (needs the session armed with L1 too). Back to the start after each. Returns and saves the readings."""
     out = {}
     pairs = [("S2_common_x", h_mm), ("L1", l1_deg)]
+    net = actuate.state()["net"]                        # the levels are about where the movers and L1 are now
+    base = {**{m: net.get("mover", {}).get(m, 0.0) for m in pvs.S2_COMMON}, "L1": net.get("L1", 0.0)}
     try:
-        _pairs(measure, read_lps, pairs, out)
+        _pairs(measure, read_lps, pairs, out, base)
     finally:
         if actuate.state()["armed"]:
-            _common_to(0.0)
+            _common_to(0.0, base)
             if "L1" in actuate.state()["write"]:
-                _l1_to(0.0)
+                _l1_to(0.0, base)
     out["path"] = str(session.save_record("slice", "coupling_pairs", out))
     return out
 
 
-def _common_to(level: float) -> None:
-    """Both S2 x movers to `level` mm from the arm point together (their sum: BC20's R56), in writes of one step."""
+def _common_to(level: float, base: dict) -> None:
+    """Both S2 x movers to `level` mm from where coupling_pairs() found them (`base`, their net moves then), together
+    (their sum: BC20's R56), in writes of one step."""
     net = actuate.state()["net"].get("mover", {})
-    delta = {m: level - net.get(m, 0.0) for m in pvs.S2_COMMON}
+    delta = {m: base[m] + level - net.get(m, 0.0) for m in pvs.S2_COMMON}
     if any(abs(d) > 1e-9 for d in delta.values()):
         n = int(np.ceil(max(abs(d) for d in delta.values()) / actuate.state()["write"]["mover"]["step"] - 1e-9))
         for _ in range(n):
             actuate.move_movers({m: d / n for m, d in delta.items()}, common=True)
 
 
-def _l1_to(level: float) -> None:
-    """L1 to `level` deg from the arm point, in writes of one step."""
-    delta = level - actuate.state()["net"].get("L1", 0.0)
+def _l1_to(level: float, base: dict) -> None:
+    """L1 to `level` deg from where coupling_pairs() found it, in writes of one step."""
+    delta = base["L1"] + level - actuate.state()["net"].get("L1", 0.0)
     n = int(np.ceil(abs(delta) / actuate.state()["write"]["L1"]["step"] - 1e-9))
     for _ in range(n):
         actuate.move_l1(delta / n)
 
 
-def _pairs(measure, read_lps, pairs, out) -> None:
+def _pairs(measure, read_lps, pairs, out, base) -> None:
+    keys = ("spacing_um", "drive_sigma_z_um")
     for name, h in pairs:
+        to = _common_to if name == "S2_common_x" else _l1_to
         rows = []
         for level in (0.0, h, 0.0, -h):
-            (_common_to if name == "S2_common_x" else _l1_to)(level)
+            to(level, base)
             m = measure()
-            lps = read_lps()
+            lps = read_lps()                            # None if no step read valid: recorded, the pair goes on
             rows.append({"level": level, "features": m["features"], "J": m["J"], "path": m.get("path"), "lps": lps})
-            print(f"  {name} {level:+g}: J {m['J']:.0f}, spacing {lps['spacing_um']:.1f} um, drive sigma_z "
-                  f"{lps['drive_sigma_z_um']:.1f} um")
-        (_common_to if name == "S2_common_x" else _l1_to)(0.0)
+            print(f"  {name} {level:+g}: J {m['J']:.0f}, " + (f"spacing {lps['spacing_um']:.1f} um, drive sigma_z "
+                                                               f"{lps['drive_sigma_z_um']:.1f} um" if lps
+                                                               else "no valid LPS reading"))
+        to(0.0, base)
         plus, minus = rows[1], rows[3]
-        zero = {k: (rows[0]["lps"][k] + rows[2]["lps"][k]) / 2 for k in ("spacing_um", "drive_sigma_z_um")}
         out[name] = {"h": h, "rows": rows,
-                     "lps_per_unit": {k: (plus["lps"][k] - minus["lps"][k]) / (2 * h) for k in zero},
+                     "lps_per_unit": ({k: (plus["lps"][k] - minus["lps"][k]) / (2 * h) for k in keys}
+                                      if plus["lps"] and minus["lps"] else None),
                      "features_per_unit": {f: (plus["features"][f] - minus["features"][f]) / (2 * h)
                                            for f in FEATURES + CURVATURE if f in plus["features"]}}
-        print(f"{name}: spacing {out[name]['lps_per_unit']['spacing_um']:+.1f} um and drive sigma_z "
-              f"{out[name]['lps_per_unit']['drive_sigma_z_um']:+.1f} um per {'mm' if name != 'L1' else 'deg'}")
+        per = out[name]["lps_per_unit"]
+        print(f"{name}: " + (f"spacing {per['spacing_um']:+.1f} um and drive sigma_z {per['drive_sigma_z_um']:+.1f} um "
+                             f"per {'mm' if name != 'L1' else 'deg'}" if per else "no LPS slope (a reading missing)"))
 
 
 def slice_measure(settings: dict | None = None) -> dict:
