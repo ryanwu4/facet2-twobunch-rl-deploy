@@ -3,7 +3,8 @@
 It tracks the response with a Kalman filter on all its entries (rows whitened by the scan noise), starting from the
 model's response with its errors as the prior, and proposes correct()'s step on that estimate: damped least squares
 (Marquardt) within the bounds and one write per axis. A policy may add a trained network's correction to the step
-("residual" in its manifest); without one it is the Kalman step alone. Built, trained and gated in
+("residual" in its manifest); without one it is the Kalman step alone. A policy with "base": "none" is a network
+alone, trained from scratch (Ryan 12-14): it proposes the move itself, and its R is the fixed prior it was given. Built, trained and gated in
 slicebpm-runtime/analysis/2026-12-14_sextupole_rl (README there); policies in policies/<name>/: policy.json (the
 manifest), weights.npz (only with a network), reference.json (simulated corrections, every call and its answer;
 tests/test_sx_rl.py replays them). numpy only, no PV access.
@@ -41,11 +42,12 @@ class Proposer:
         if m.get("residual", True):                                # a trained network's correction on top
             with np.load(folder / "weights.npz") as w:
                 self.arrays = {k: w[k].astype(float) for k in w.files}
-        self.manifest, self.axes = m, m["axes"]
-        self.step, self.span, self.W = m["step"], np.array(m["span"], float), np.array(m["weights"], float)
-        self.kal, self.clip, self.residual = m["kalman"], m["clip"], m.get("residual", True)
+        self.manifest, self.axes, self.base = m, m["axes"], m.get("base", "kalman")    # "none": the network alone
+        self.step, self.W = m["step"], np.array(m["weights"], float)
+        self.span = np.array(m.get("span", [1.0] * len(self.axes)), float)
+        self.kal, self.clip, self.residual = m.get("kalman"), m.get("clip", 1.0), m.get("residual", True)
         self.marquardt = m.get("marquardt")
-        self.lam0 = self.marquardt or m["lambda"]
+        self.lam0 = self.marquardt or m.get("lambda", 0.0)
         self.sig = np.asarray(noise, float)
         self.tol = np.maximum(np.array(m["tolerance_floor"], float), 3 * self.sig)     # tolerance(noise, 2, 2)
         self.extra = None
@@ -57,6 +59,11 @@ class Proposer:
 
     def start(self, f, target):
         self.target = np.asarray(target, float)
+        self.lam = self.lam0
+        self.hist = np.zeros((self.manifest["history"], self.na + self.nf))
+        self.scans, self.reverted, self.two = 1, 0.0, 0.0
+        if self.base == "none":
+            return
         s1 = [a.startswith("S1") for a in self.axes]
         a = [self.kal.get("a_s1", self.kal["a"]) if k else self.kal["a"] for k in s1]
         b = [self.kal.get("b_s1", self.kal["b"]) if k else self.kal["b"] for k in s1]
@@ -66,13 +73,11 @@ class Proposer:
             self.S[j, :, j, :] = a[j] ** 2 * np.outer(c, c) + (b[j] ** 2 * (c @ c) + self.kal["tau"] ** 2) * np.eye(self.nf)
             if self.extra is not None:
                 self.S[j, :, j, :] += self.extra[j] / np.outer(self.sig, self.sig)
-        self.lam = self.lam0
-        self.hist = np.zeros((self.manifest["history"], self.na + self.nf))
-        self.scans, self.reverted, self.two = 1, 0.0, 0.0
 
     @property
     def R(self):
-        return self.theta.T * self.sig[:, None]
+        """The estimated response (a network-only policy: the fixed prior it was given), for correct()'s stop."""
+        return self.Rm if self.base == "none" else self.theta.T * self.sig[:, None]
 
     def again(self, f2=None):
         self.scans += 1
@@ -82,13 +87,17 @@ class Proposer:
         x, lo, hi = (np.asarray(v, float) for v in (x, lo, hi))
         lo_d, hi_d = np.maximum(lo - x, -self.step), np.minimum(hi - x, self.step)
         e = np.asarray(f, float) - self.target
+        flags = [self.scans / self.manifest["max_scans"], self.reverted, self.two]
+        room = [np.clip(hi - x, 0, self.step) / self.step, np.clip(x - lo, 0, self.step) / self.step]
+        if self.base == "none":                                    # the network's move alone
+            v = np.concatenate([np.arcsinh(e / self.tol), self.hist.ravel(), *room, flags])
+            return np.minimum(np.maximum(self.step * np.tanh(self._net(v)), lo_d), hi_d)
         R, W = self.R, (self.W if w is None else np.asarray(w, float))
         dxm = self._step(R, e, W, lo_d, hi_d)
         if not self.residual:
             return dxm
-        flags = [self.scans / self.manifest["max_scans"], self.reverted, self.two]
         v = np.concatenate([np.arcsinh(e / self.tol), dxm / self.step, np.arcsinh(R @ dxm / self.tol), self.hist.ravel(),
-                            np.clip(hi - x, 0, self.step) / self.step, np.clip(x - lo, 0, self.step) / self.step, flags])
+                            *room, flags])
         m = np.clip(dxm / self.step, -self.clip, self.clip)
         dx = self.step * np.tanh(np.arctanh(m) + self._net(v))
         return np.minimum(np.maximum(dx, lo_d), hi_d)
@@ -96,7 +105,7 @@ class Proposer:
     def observe(self, dx, df, worse):
         dx, df = np.asarray(dx, float), np.asarray(df, float)
         self.scans += 1
-        if dx @ dx >= 1e-8:                                        # Kalman update with y = df / noise = R~ dx + e
+        if self.base != "none" and dx @ dx >= 1e-8:                # Kalman update with y = df / noise = R~ dx + e
             SH = np.einsum("jfkl,k->jfl", self.S, dx)
             K = np.linalg.solve(np.einsum("j,jfl->fl", dx, SH) + self.kal["s_obs"] ** 2 * np.eye(self.nf),
                                 SH.reshape(-1, self.nf).T).T
