@@ -75,9 +75,9 @@ settings = {name: readback(name.rsplit(":", 1)[1]) for name in pvs.CAMERA_SETTIN
 # the slice scans' PVs no other stand-in serves, a constant each (their own tests use slice_ioc.py)
 phases.update({name: ChannelDouble(value=value) for name, value in SLICE_STAND_IN.items() if name not in phases})
 # The toggler's writes of the TCAV enable and phase setpoint during the DAQ step, which TEST_15668 doesn't record:
-# {frame: (enable, setpoint)} at the frames of step 8 where the phase readback leaves +-90 (or +-88: this toggler, like
-# jinseop's on srv01, sets the next polarity 2 deg short in the off windows), an off switch where it then settles at the
-# other sign. The step begins in an off window, taken to have begun 2 s before its first frame.
+# {frame: (enable, setpoint)} at the frames of step 8 where the phase readback leaves +-90, an off switch where it then
+# settles at the other sign. In the off windows it sits at +-88, so the setpoint there is taken to be 2 deg short, as
+# jinseop's toggler on srv01 sets it. The step begins in an off window, taken to have begun 2 s before its first frame.
 TOGGLER = {7: (1, -90.0), 42: (0, 88.0), 70: (1, 90.0), 102: (0, -88.0), 127: (1, -90.0)}
 toggler = {(step_stamps[0][0] - 2, step_stamps[0][1]): (0, -88.0), **{step_stamps[i]: w for i, w in TOGGLER.items()}}
 

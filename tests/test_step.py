@@ -459,7 +459,8 @@ def test_step_switches(replay, tmp_path, monkeypatch):
     enable = [(u.timestamp, u.value) for u in r.updates if u.name == pvs.TCAV_ENABLE]
     assert enable[1:] == [(frames["timestamp"][i], v) for i, v in ((7, 1), (42, 0), (70, 1), (102, 0), (127, 1))]
     switches = acquire.switch_tags(frames["timestamp"], r.updates, acquire.ON_GUARD, acquire.OFF_GUARD)
-    assert r.record["tagging"]["used"] == "switches" and frames["tag"] == frames["switch_tag"] == switches.tolist()
+    assert r.record["tagging"]["asked"] == r.record["tagging"]["used"] == "switches"
+    assert frames["tag"] == frames["switch_tag"] == switches.tolist()
     assert not any(frames["drop"]) and frames["readback_tag"] == tags.tolist()
     assert frames["readback_drop"] == acquire.dropped(frame_ids, tags, 2.0).tolist()
     where = {t: [i for i, s in enumerate(switches) if s == t] for t in ("+", "-", "off")}
