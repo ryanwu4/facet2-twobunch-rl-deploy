@@ -17,6 +17,11 @@ coordinate is its net move from the arm point, in mm.
   return_test(measure, ...) blocks of return trials: the reference where the beam is, then per block one detune of
                             two axes, and each method in shuffled order corrects back to the reference, then back to
                             the arm point
+  reach(...)                each magnet's cam lift to spare, now and at the calibration's farthest corner (read only)
+
+The calibration's points and each correction's and detune's room keep the session's reach (pvs.SEXT_WRITE, 0.05 mm of
+cam lift) inside the movers' cams' reach (actuate.cam_margin); actuate refuses any write whose setpoints, on the way
+included, pass the exact edge.
 """
 from __future__ import annotations
 
@@ -194,8 +199,11 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     """Measure the response of the features to the seven axes about the present point. Two base scans, then the design
     rows (+-steps on every axis at once) with a base scan after every `base_every` rows, then two base scans; then back
     to the start. An axis whose levels would pass the movers' absolute limit has its centre shifted by just enough (the
-    full step kept), and the shift is undone with the rest. Fits each feature as intercept + R x + drift t over all
-    scans. Needs a session armed with movers. Returns and saves the calibration.
+    full step kept), and so does a magnet with a corner of the design within the session's reach (0.05 mm of cam lift)
+    of its cams' edge: the shortest shift along the axes that move it alone (an S1 magnet's x and y, an S2 magnet's y;
+    S2_opp_x moves both S2 magnets). The shifts are undone with the rest; a design that doesn't fit is refused. Fits
+    each feature as intercept + R x + drift t over all scans. Needs a session armed with movers. Returns and saves the
+    calibration.
 
     The scans are saved as they come (slice/calibration_progress_<time>.json). If it stops early (a scan held, a write
     refused, Ctrl-C), nothing more is written: the movers stay at the point it stopped at (back() returns to its
@@ -220,6 +228,28 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
                 over = abs(absolute[mover] + k * level) - (limit - 0.02)
                 if over > 0:
                     centre[axis] -= np.sign(absolute[mover] + k * level) * k * over
+    reach, rolls = actuate.state()["write"]["mover"]["reach"], actuate.mover_rolls()
+    half = {m: abs(d) for m, d in movers(steps).items()}           # each moved mover's half-width in the design
+    solo = {m: (axis, k) for axis in steps if len(AXES[axis]) == 1 for m, k in AXES[axis].items()}
+    magnets = sorted({m.split("_")[0] for m in half})
+    for _ in range(20):         # each magnet's worst corner inside the cams' reach less `reach`, a worst edge at a time
+        again = False
+        for g in magnets:
+            moves = movers({a: centre[a] - start[a] for a in centre})
+            x, y = (absolute[f"{g}_{u}"] + moves.get(f"{g}_{u}", 0.0) for u in "xy")
+            a, b, c = _cam_edges(rolls[g])
+            over = (a * x + b * y + c + np.abs(a) * half.get(g + "_x", 0.0) + np.abs(b) * half.get(g + "_y", 0.0)
+                    - (1 - reach / pvs.CAM["L"]))
+            j = int(np.argmax(over))
+            free = {g + "_x": a[j] if g + "_x" in solo else 0.0, g + "_y": b[j] if g + "_y" in solo else 0.0}
+            norm = sum(v ** 2 for v in free.values())
+            if over[j] > 1e-12 and norm > 0:
+                for m, v in free.items():
+                    if v:
+                        centre[solo[m][0]] -= over[j] * v / norm / solo[m][1]
+                again = True
+        if not again:
+            break
     net = actuate.state()["net"].get("mover", {})
     budget = actuate.state()["write"]["mover"]["budget"]
     for axis, h in steps.items():
@@ -231,6 +261,15 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
                     raise ValueError(f"{axis} +-{h} mm doesn't fit: {mover} would reach {position:+.3f} mm "
                                      f"(limit +-{limit}) or move {moved:+.3f} mm from the arm point (budget "
                                      f"+-{budget}); a smaller step for it")
+    moves = movers({a: centre[a] - start[a] for a in centre})
+    for g in magnets:
+        x, y = (absolute[f"{g}_{u}"] + moves.get(f"{g}_{u}", 0.0) for u in "xy")
+        hx, hy = half.get(g + "_x", 0.0), half.get(g + "_y", 0.0)
+        spare = -max(actuate.cam_margin(x + i * hx, y + j * hy, rolls[g]) for i in (-1, 1) for j in (-1, 1))
+        if spare < reach - 1e-9:
+            raise ValueError(f"{g} +-{hx}, +-{hy} mm about ({x:+.3f}, {y:+.3f}) doesn't fit in its cams' reach at roll "
+                             f"{rolls[g]:+.2f} mrad: a corner has {spare:+.3f} mm of cam lift to spare (keep {reach}); "
+                             "a smaller step for its axes")
     shifted = {a: centre[a] - start[a] for a in axes if abs(centre[a] - start[a]) > 1e-9}
     if shifted:
         print("centre shifted from the limits: " + ", ".join(f"{a} {d:+.3f} mm" for a, d in shifted.items()))
@@ -457,14 +496,18 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
 
 def _bounds(axes: list[str], limits: dict) -> tuple[np.ndarray, np.ndarray]:
     """Per axis, the range of its coordinate that keeps each mover it moves within the session's budget (net from the
-    arm point) and the absolute limit, the other axes staying where they are."""
+    arm point) and the absolute limit, the other axes staying where they are; and inside a box in the cams' reach about
+    the present point, the session's reach (cam lift, mm) kept in hand (_cam_room): any combination of moves within the
+    ranges is reachable, and so is every setpoint on the way."""
     absolute, net, here = actuate.mover_setpoints(), actuate.state()["net"].get("mover", {}), where()
+    rolls, moving = actuate.mover_rolls(), {m for a in axes for m in AXES[a]}
     lo, hi = [], []
     for a in axes:
         low, high = -np.inf, np.inf
         for m, k in AXES[a].items():
             for b_lo, b_hi in ((-limits["budget"] - net.get(m, 0.0), limits["budget"] - net.get(m, 0.0)),
-                               (-limits["absolute"] - absolute[m], limits["absolute"] - absolute[m])):
+                               (-limits["absolute"] - absolute[m], limits["absolute"] - absolute[m]),
+                               _cam_room(m, absolute, rolls[m.split("_")[0]], moving, limits["reach"])):
                 d1, d2 = sorted((b_lo / k, b_hi / k))         # k * d within [b_lo, b_hi]
                 low, high = max(low, d1), min(high, d2)
         lo.append(here[a] + low + 1e-6)
@@ -472,11 +515,34 @@ def _bounds(axes: list[str], limits: dict) -> tuple[np.ndarray, np.ndarray]:
     return np.array(lo), np.array(hi)
 
 
+def _cam_edges(roll: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The cams' reach at a roll (mrad) as six edges a x + b y + c <= 1, (a, b, c) one entry per edge: each of the three
+    arguments (actuate.cam_arguments) is affine in x and y at a fixed roll, and within +-1."""
+    c = np.array(actuate.cam_arguments(0.0, 0.0, roll))
+    a, b = np.array(actuate.cam_arguments(1.0, 0.0, roll)) - c, np.array(actuate.cam_arguments(0.0, 1.0, roll)) - c
+    return np.concatenate([a, -a]), np.concatenate([b, -b]), np.concatenate([c, -c])
+
+
+def _cam_room(mover: str, absolute: dict, roll: float, moving: set, reach: float) -> tuple[float, float]:
+    """(lowest, highest) change of `mover`'s setpoint, mm, inside the box _bounds() keeps in its magnet's cams' reach
+    less `reach` mm of lift, from the setpoints `absolute`. Each edge's slack is shared equally with the magnet's other
+    mover if that moves too (in `moving`), so any combination of the two within their rooms stays inside. An edge
+    already within `reach` leaves no room toward it (the present point stays in the box)."""
+    magnet, u = mover.split("_")
+    a, b, c = _cam_edges(roll)
+    slack = np.maximum(1 - reach / pvs.CAM["L"] - (a * absolute[magnet + "_x"] + b * absolute[magnet + "_y"] + c), 0.0)
+    own, other = (a, b) if u == "x" else (b, a)
+    width = np.abs(own) + np.abs(other) * (magnet + ("_y" if u == "x" else "_x") in moving)
+    up = [slack[j] / width[j] for j in np.flatnonzero(own > 0)]
+    down = [slack[j] / width[j] for j in np.flatnonzero(own < 0)]
+    return -min(down, default=np.inf), min(up, default=np.inf)
+
+
 def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None = None,
                 approve_first: bool = True, axes: list[str] | None = None) -> list[dict]:
     """Blocks of return trials (Ryan 12-14). Needs a session armed with movers. Each block
-    draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign, from where it starts) and runs every
-    method of `methods`
+    draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign, from where it starts, within the room the
+    limits and the cams leave: _bounds) and runs every method of `methods`
     ({name: response R, features x axes, per mm; or the name of a policy in policies/, run by correct()'s proposer
     from its own prior; or (policy, R) for a policy given a response, as sx_movers_sign_v1 needs the calibration's})
     in shuffled order: a scan at the arm point, whose mean with the scan
@@ -505,7 +571,7 @@ def _method(given) -> tuple:
 
 
 def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first, axes) -> None:
-    lo, hi = _bounds(axes, actuate.state()["write"]["mover"])       # at home: each axis's room in the session's limits
+    lo, hi = _bounds(axes, actuate.state()["write"]["mover"])       # at home: each axis's room (limits, cams)
     room = {a: (home[a] - lo[i], hi[i] - home[a]) for i, a in enumerate(axes)}
     for block in range(blocks):
         detune = {}
@@ -540,6 +606,22 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             trials.append(trial)
             print(f"  {method}: {trial['scans']} scans, {out['stop']}")
             go_to(home)
+
+
+def reach(steps: dict | None = None, axes: list[str] | None = None) -> None:
+    """Print each magnet's setpoints and roll, the cam lift it has to spare now, and at the farthest corner of a
+    calibration about here with `steps` (default STEPS) on `axes` (default all seven). Read only. calibrate() shifts a
+    magnet's centre while a corner has less than the session's reach (0.05 mm) to spare, and back at the end."""
+    axes = axes or list(AXES)
+    half = {m: abs(d) for m, d in movers({a: h for a, h in {**STEPS, **(steps or {})}.items() if a in axes}).items()}
+    now, rolls = actuate.mover_setpoints(), actuate.mover_rolls()
+    for g, roll in rolls.items():
+        x, y = now[g + "_x"], now[g + "_y"]
+        hx, hy = half.get(g + "_x", 0.0), half.get(g + "_y", 0.0)
+        corner = max(actuate.cam_margin(x + i * hx, y + j * hy, roll) for i in (-1, 1) for j in (-1, 1))
+        print(f"{g}: x {x:+.3f}, y {y:+.3f} mm, roll {roll:+.2f} mrad: {-actuate.cam_margin(x, y, roll):.3f} mm of cam "
+              f"lift to spare; at the calibration's farthest corner (+-{hx:g}, +-{hy:g} mm) "
+              + (f"OUT by {corner:.3f} mm" if corner > 0 else f"{-corner:.3f} mm to spare"))
 
 
 def strengths_to(target: dict) -> list[dict]:
