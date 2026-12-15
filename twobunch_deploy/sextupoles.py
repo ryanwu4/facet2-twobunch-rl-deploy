@@ -564,7 +564,7 @@ def write_test(axis: str = "S2EL_y", size: float = 0.15) -> list[dict]:
 
 def write_tests(axes: list[str] | None = None, size: float = 0.15) -> list[str]:
     """write_test() on each of `axes` (all seven by default), each asked y/N; the axes that passed. One whose pot
-    doesn't follow is left out with its message (and its setpoint put back), and the rest go on: calibrate(),
+    doesn't follow is left out with its message (its setpoint restored), and the rest go on: calibrate(),
     correct() and return_test() take the list as `axes`."""
     passed = []
     for axis in axes or list(AXES):
