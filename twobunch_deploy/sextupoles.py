@@ -712,7 +712,11 @@ def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_po
         tcav(True)
         try:
             for _ in range(tries):
-                r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                try:
+                    r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                except advise.ACQUISITION_ERRORS as err:        # no frames, a readback that didn't answer: as in
+                    print(f"LPS step failed ({err}): another step")     # advise.run(), no reading, another step
+                    continue
                 if advise.values(r) is not None:
                     return {**r.record["reading"], "path": r.path}
                 print("LPS reading not valid: another step")
