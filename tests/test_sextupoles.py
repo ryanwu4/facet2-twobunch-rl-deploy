@@ -176,6 +176,13 @@ def test_strength_test_restores_and_fits(sext, monkeypatch):
     assert test["lps_spacing_um_per_kG"]["S2EL"] == pytest.approx(0.02, abs=1e-6)
     for m in magnets:
         assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
+    # the console's end cell (12-15): straight back to the arm point, whatever the history; no write when already there
+    back = lambda: sextupoles.strengths_to(dict.fromkeys(actuate.state()["net"].get("strength", {}), 0.0))   # noqa: E731
+    assert back() == []
+    sextupoles.strengths_to({"S1EL": 300.0, "S2ER": -150.0})
+    assert len(back()) == 2                             # 300 kG at 150 a write, not the 2 writes replayed one by one
+    for m in magnets:
+        assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
 
 
 @needs_daq

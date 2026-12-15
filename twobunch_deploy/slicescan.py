@@ -112,6 +112,17 @@ def jaw_readbacks() -> tuple[float, float]:
     return machine.get(pvs.JAWS["left"]["RBV"]), machine.get(pvs.JAWS["right"]["RBV"])
 
 
+def jaw_speeds() -> tuple[float, float]:
+    return machine.get(pvs.JAWS["left"]["VELO"]), machine.get(pvs.JAWS["right"]["VELO"])
+
+
+def restore_jaws(at: tuple, speeds: tuple) -> None:
+    """The jaws back to `at` (left, right; mm) at `speeds` (mm/s), as jaw_readbacks() and jaw_speeds() read them before
+    the first scan: park() leaves the speeds at PARK_SPEED (12-14 rehearsal). Doesn't wait."""
+    put_jaws({pvs.JAWS["left"]["VELO"]: speeds[0], pvs.JAWS["right"]["VELO"]: speeds[1]})
+    move_jaws(*at)
+
+
 def _moving() -> bool:
     return any(machine.get(pvs.JAWS[side]["MOVN"]) != 0 for side in pvs.JAWS)
 
