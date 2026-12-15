@@ -171,17 +171,14 @@ def test_fault_holds(ioc, tmp_path, fault, why, sweeps):
 @needs_scans
 def test_interrupt_parks(ioc, tmp_path):
     """Ctrl-C during the sweep: the event definition is released and the jaws sent to park. About 1 Ctrl-C in 10 here
-    is lost (12-15: it lands while pyepics disconnects a PV object being deleted, PV.__del__, which drops every
-    exception) and the scan runs to its end: then once more, as at the console."""
-    for _ in range(2):
-        ioc.mode("ok")
-        child = ioc.child(tmp_path)
-        ioc.wait_for("start")
-        child.send_signal(signal.SIGINT)
-        out, err = child.communicate(timeout=180)
-        got = json.loads(out.splitlines()[-1])
-        if got.get("interrupted"):
-            break
+    lands while pyepics disconnects a PV object being deleted (PV.__del__, which drops every exception): the scan then
+    runs to its end and raises it there (actuate.sure_interrupt)."""
+    ioc.mode("ok")
+    child = ioc.child(tmp_path)
+    ioc.wait_for("start")
+    child.send_signal(signal.SIGINT)
+    out, err = child.communicate(timeout=180)
+    got = json.loads(out.splitlines()[-1])
     assert got.get("interrupted") and got["parked"] and free_but_other(got["names"]), (got, err)
 
 

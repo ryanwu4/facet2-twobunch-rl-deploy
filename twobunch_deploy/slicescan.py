@@ -327,8 +327,14 @@ def scan(settings: dict | None = None, note: str = "") -> Scan:
        sweep's data); one status line printed.
     A PV that doesn't answer holds the scan too. Every exit, Ctrl-C included, releases our event definitions and sends
     the jaws to park, Ctrl-C held until both are sent. A hold waits for the jaws to reach park (PARK_TIMEOUT_S); an
-    accepted scan returns without waiting (about 20 s from the sweep's end at PARK_SPEED), and park() waits.
+    accepted scan returns without waiting (about 20 s from the sweep's end at PARK_SPEED), and park() waits. A Ctrl-C
+    that pyepics dropped (actuate.sure_interrupt) is raised when the scan ends, before its caller writes anything.
     """
+    with actuate.sure_interrupt():
+        return _scan(settings, note)
+
+
+def _scan(settings: dict | None, note: str) -> Scan:
     global SCANNED
     SCANNED = True
     s = {**SETTINGS, **(settings or {})}
