@@ -326,13 +326,23 @@ def test_lps_reader(monkeypatch):
     monkeypatch.setattr(machine, "get", lambda name: tcav[0])
     good = type("R", (), {"record": {"reading": {"spacing_um": 150.0, "drive_sigma_z_um": 30.0}}, "path": "p"})
     bad = type("R", (), {"record": {"reading": None}, "path": "q"})
-    queue = iter([bad, good, bad, bad])
-    monkeypatch.setattr(advise, "step", lambda *a, **k: steps.append(1) or next(queue))
+    queue = iter([bad, good, bad, bad, session.NoFrames("no frames"), good])
+
+    def step(*a, **k):
+        steps.append(1)
+        r = next(queue)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(advise, "step", step)
     monkeypatch.setattr(advise, "values", lambda r: r.record["reading"])
     read = sextupoles.lps_reader(None, 1.0, tries=2)
     assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
     assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
     assert read() is None and len(steps) == 4 and tcav[0] == 0.0
+    answers = iter([20.0, 0.0])
+    assert read()["path"] == "p" and len(steps) == 6 and tcav[0] == 0.0      # a step with no frames: another, not a stop
 
 
 @needs_daq
