@@ -58,7 +58,7 @@ This takes about a minute and runs two tests:
 
 The machine test is skipped if a sim is already running on the host, since its ports are taken. `pixi run test` runs the package's own tests, as on main.
 
-**One sim per host.** The sim listens on fixed ports on 127.0.0.1 only: Channel Access on 5164, and PVAccess on 5175 and 5176. On a shared machine, if someone else's sim is running, `sim.start()` finds it and uses it, and `sim.status()` shows its settings. Your records still go to your own checkout's `data/sim/`, but you are moving their beam. So practise on your own machine, or take turns.
+**One sim per host.** The sim listens on fixed ports on 127.0.0.1 only: Channel Access on 5164, and PVAccess on 5175 and 5176. On a shared machine, if someone else's sim is running, `sim.start()` finds it and uses it, and `sim.status()` shows its settings. Your records still go to your own checkout's `data/sim/`, but you are moving their beam. So practise on your own machine, or take turns, or run a second sim on other ports: set `TWOBUNCH_SIM_PORTS` (Channel Access, PVAccess, PVAccess broadcast; e.g. `5264,5275,5276`) before Python starts, for the kernel and the sim it starts. `sim.status()` shows the ports and the server's pid.
 
 ### On a remote machine
 
@@ -156,7 +156,7 @@ It runs on the default Python 3 kernel, and its first cell attaches. That cell:
 
 | Part | What it does | What to look for |
 |---|---|---|
-| 1. Session start | `check_env`, `check_pvs`, geometry, optics and capture tests | `check_pvs` answers 185 of 185; `check_env()`'s `data` ends in `data/sim` |
+| 1. Session start | `check_env`, `check_pvs`, geometry, optics and capture tests | `check_pvs` answers 200 of 200; `check_env()`'s `data` ends in `data/sim` |
 | 2. Pre-shift | `pre_shift(ENTERED)` | every row ok |
 | 3. Background and frames | `sim.ops("beam", "off")` for the background, then `peek`, `peek_strip` and `tcav_test` | two energy bands in the frames; tags `+`, `−` and `off` |
 | 4. Steps | one step, `r.show()`, `sim.truth()` | the reading within a few µm of `sim.truth()["reading_model"]` |
@@ -215,13 +215,15 @@ The console runs as at the machine, with these differences:
 |---|---|
 | 0. How to use | as is |
 | 1. Settings | `STREAK_UM_PER_DEG = 800` (`sim.calibration()`); `SECONDS = 15` in real time, `4` in fast mode; `NAME` is yours |
-| 2. Session start | `check_env()`: the `data` ends in `data/sim`, and the code hash is main's; `check_pvs()`: 185 of 185; the geometry, optics and capture tests pass; `pre_shift(ENTERED)`: every row ok; the PV log works (it stops in section 10) |
+| 2. Session start | `check_env()`: the `data` ends in `data/sim`, and the code hash is main's; `check_pvs()`: 200 of 200; the geometry, optics and capture tests pass; `pre_shift(ENTERED)`: every row ok; the PV log works (it stops in section 10) |
 | 3. Background and a first look | the beam must be off for the background, as ops would arrange: run `import sim.flight as sim; sim.ops("beam", "off")` in a cell, then the background cell, then `sim.ops("beam", "on")`. The rest as is |
 | 4. Goal and shadow mode | as is |
 | 5. Arm, and a first write | as is: the sim hands the machine over with the feedbacks off, so `arm()`'s quiet check passes |
 | 6. A return trial by hand | as is; answer each `apply? [y/N]` within 60 s. Afterwards, `sim.history()` shows the trial against the truth |
 | 7. Holds and watch by hand | holds and watches run for 30 wall minutes by default; add `minutes=5` to the call for practice. For the L1-override hold, arm with the commented `external=["L1"]` cell, then make ops detune L1 from the ops desk: `sim.ops("l1_ramp", 0.05)`, and `0` to stop. For the watch, turn the feedbacks on first: `sim.ops("preq_feedback", "on")` and `sim.ops("l2_feedback", "on")`, then `"off"` after it |
-| 8. Trials for the shift crew | full length as the crew will run it: each block about 35–40 minutes in real time, each hold 30 minutes. For shorter practice, set `plan.PROPOSALS = 8` in a cell before the blocks (32 is the default) and add `minutes=5` to the holds |
+| 8. Trials for the shift crew | full length as the crew will run it: in real time the spacing slews (block 1) take about 80 minutes, the length slews (block 2, four controllers) about 110, each hold 30. For shorter practice, set `plan.SLEW_PROPOSALS = 2` in a cell before the slews (16 is the default), `plan.PROPOSALS = 8` before return blocks, and add `minutes=5` to the holds. Don't run the section top to bottom: it starts return blocks, the witness slew, holds and a watch |
+| 8b. Sextupoles | first act as ops from the ops desk: `sim.ops("rate", 5)`, `sim.ops("bc20_feedback", "off")`, `sim.ops("tcav", "off")` (Loney's script stopped: with `TOGGLE = True` the console's kernel toggles the TCAV for each LPS reading); for Thursday's mover positions `sim.ops("movers", "2026-12-03")`. The sextupole GUI is in SERVER mode at hand-over (`sim.ops("sext_gui", "local")` to practise one that isn't). Then the cells in order. The scans replay a recorded 12-04 scan, which is not in the repo: set `SIM_SLICE_SCAN` (or `SLICE_SCANS`) to it before the sim starts, or every scan fails its checks. Leave the return trials' trained-policy line commented: `SX_POLICY` runs. In fast mode the block takes about an hour of wall time |
+| After 8b | for LPS blocks after the sextupole block: `sim.ops("rate", 10)`, `sim.ops("bc20_feedback", "on")`, `sim.ops("tcav", "toggling")`; then section 5's arm cell (and its checklist's jaw line: `slicescan.out_of_beam()`), and the block's cell with `record=False` |
 | 9. After a dead kernel | to practise it, restart the kernel (Kernel → Restart) while armed. The sim keeps running. Then run the settings cell and the two section-9 cells. The first prints the records directory: on the sim that is `data/sim`, not srv01's shared area, which is expected here |
 | 10. End of session | as is. Then `sim.stop()`, or leave the sim running for the next practice |
 | 11. Reference | as is |
@@ -289,6 +291,8 @@ Faults:
 | `"pv_dead", pv=...` | one PV stops answering (default: the first sector-20 BPM x) |
 | `"slc_dead"`, `"gateway_down"` | the SLC klystron PVs read before each capture stop answering; every SLC PV (mcc-dmz) stops, the subbooster setpoints among them |
 | `"klystron_trip"` | an L2 klystron trips: L2's response drops 15 % and the beam's L2 phase moves 0.8° |
+| `"mover_stuck", axis="S1EL_y"` | that sextupole mover (`pvs.MOVER_AXES`) doesn't move: its pot stays where it is |
+| `"magnet_error", after=0` | the magnet service refuses every trim after the next `after`: nothing set |
 
 Ops actions:
 
@@ -302,8 +306,12 @@ Ops actions:
 | `"l1_ramp"`, `"l2_klystron_ramp"`: degrees per machine minute | a slow detune of L1 through both PREQs, or of one LI13 klystron through SCP (the beam and that klystron's readback move, the subbooster setpoints don't); 0 stops |
 | `"l1_jump"`, `"l2_jump"`: degrees | the beam's phase jumps |
 | `"drift"`: "quiet", "nominal", "stressed", "none" | the drift's size (below) |
-| `"movers"`: "2026-11-27" or "inside" | the sextupole movers as read on 11-27 (two outside the trained ±0.75 mm), or back inside |
+| `"movers"`: "2026-11-27", "2026-12-03" or "inside" | the sextupole movers as read on 11-27 (two outside the trained ±0.75 mm), at the 12-03/04 setpoints (near where Thursday's machine will be), or back inside |
 | `"recentre"`: True | ops retune the beam to where the sim started |
+| `"sext_gui"`: "server"/"local" | the sextupole GUI in SERVER mode moves the movers to their setpoints; "local" stops them all |
+| `"bc20_feedback"`: "on"/"off" | the BC20 energy feedback (on at hand-over, as on 12-14; slice scans need it off) |
+| `"laser_delay"`: ps | ops step the pulse-stacker delay (TDES and TACT) |
+| `"mover_nudge"`: `{"axis": "S2EL_y", "mm": 0.05}` | someone moves a mover's setpoint in the sextupole GUI |
 
 Drift settings:
 
@@ -349,6 +357,7 @@ Record goals again after a restart: the beam moved, and the stored goals stay as
 | Frames | Two energy bands, streaked ±S·z by the TCAV polarity and tilted by a chirp, with the row distortion, dark level, read noise and hot pixels. Rendered so the package's analysis reads the model's values back within ~3 µm | TEST_15668's frames (`camera.py`, `server.py` calibration) |
 | TCAV | The toggler (off 2 s, −90° 4 s, off 2 s, +90° 4 s), with the readback dip and phase slew in the off windows | `ryan_loney_xtcav_toggler.py`, TEST_15668 (`tcav.py`) |
 | Feedbacks | PREQ (BC11) and the LI12–14 trim, when ops turn them on: they write the setpoints to cancel the drift | `sim.ops` |
+| BC20 (`bc20.py`) | The sextupole movers (setpoints written over CA; pots follow at 1 mm/s with their offsets), the strengths (the magnet service as an AIDA-PVA RPC; BACT keeps its offset, S2ER's 4.5 kG), the collimator jaws as motor records (at ±3 mm to start), the BSA event definitions (5, 7, 8, 9 free) whose history buffers replay a recorded 12-04 slice scan as the left jaw sweeps, the beam rate, the BC20 energy feedback, the laser delay. Both S2 x movers moved together shift the spacing by +67 µm/mm. The slice features don't respond to the movers here: the rehearsal adds that | `tests/soft_ioc.py`, `tests/mkb_server.py`, `tests/slice_ioc.py`; the scan `SLICE_SCANS/pySliceBPM_00024_cont_2026-12-04-204009.h5` (or `SIM_SLICE_SCAN`) |
 
 Not simulated:
 - the policy's hidden machine states beyond the three in the map;
