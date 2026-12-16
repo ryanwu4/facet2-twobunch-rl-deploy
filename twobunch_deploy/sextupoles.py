@@ -316,7 +316,9 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
 
     `proposer` (12-17): a policy in policies/ (sx_rl.Proposer) makes each move in place of the least squares and Broyden
     update, starting from R (None: its own prior); everything else is as above. It moves its own axes, those not in
-    `axes` held where they are."""
+    `axes` held where they are. A policy that is a network alone ("base": "none") isn't stopped by "the next move
+    would change no feature by more than its noise": its R is a fixed prior, not an estimate (in the sim gate 22 % of
+    those stops were within tolerance); the two-scan verdicts and the scan limit end it."""
     noise = np.asarray(noise, float)
     p = None
     if proposer is not None:
@@ -373,8 +375,8 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
             lo, hi = _bounds(axes, limits)
             lo[held], hi[held] = x[held], x[held]
             dx, R = gain * p.propose(f, x, lo, hi, w), p.R
-        if np.all(np.abs(R @ dx) < noise):
-            stop = "the noise floor: the next move would change no feature by more than its noise"
+        if getattr(p, "base", None) != "none" and np.all(np.abs(R @ dx) < noise):   # not a network alone: its R
+            stop = "the noise floor: the next move would change no feature by more than its noise"    # is a fixed prior
             break
         if np.max(np.abs(dx)) < 1e-3:
             stop = "the solver moves nothing (limits or damping)"
@@ -594,16 +596,23 @@ def write_tests(axes: list[str] | None = None, size: float = 0.15) -> list[str]:
     return passed
 
 
-def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0) -> dict:
+def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0,
+                   axes: list[str] | None = None) -> dict:
     """The two coupling measurements (Ryan 12-14), each 0, +h, 0, -h with a slice scan and an LPS reading at every
     point: both S2 x movers together by `h_mm` (BC20's R56; the only writes that move them the same way), and L1 by
-    `l1_deg` (needs the session armed with L1 too). Back to the start after each. Returns and saves the readings."""
+    `l1_deg` (needs the session armed with L1 too). Back to the start after each. Returns and saves the readings.
+    With `axes` (write_tests()'s), the mover pair is left out if S2_opp_x isn't among them: an S2 x mover didn't
+    follow its write test."""
     out = {}
-    pairs = [("S2_common_x", h_mm), ("L1", l1_deg)]
+    movers = axes is None or "S2_opp_x" in axes
+    if not movers:
+        print("S2_opp_x failed its write test: the S2 x pair is left out, L1 only")
+    pairs = ([("S2_common_x", h_mm)] if movers else []) + [("L1", l1_deg)]
     net = actuate.state()["net"]                        # the levels are about where the movers and L1 are now
     base = {**{m: net.get("mover", {}).get(m, 0.0) for m in pvs.S2_COMMON}, "L1": net.get("L1", 0.0)}
     def restore():
-        _common_to(0.0, base)
+        if movers:
+            _common_to(0.0, base)
         if "L1" in actuate.state()["write"]:
             _l1_to(0.0, base)
 

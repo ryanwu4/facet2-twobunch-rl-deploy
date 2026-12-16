@@ -11,12 +11,17 @@ the shift folders and the day folders of the records from before 12-06 (session.
   convergence(...)   spacing and sigma_z error, goal cost and net moves against proposal number: one line per trial,
                      the latest block bold, each controller's median
   blocks(...)        each block's trials joined, against the deploy simulation's expected ranges
+  slews(...)         the newest slew block: spacing and the policy's length against their stepped goals, net moves
+  slew_table(...)    one row per slew trial and goal segment: its mean spacing error, proposals until within 10 um
   hold_series(t)     a hold or a watch against time, with the charge, the L2 klystron phases and ops' PREQ moves
   health(...)        charge, bunch lengths, L1 and L2 phases, step validity and period over the session
   latest_step()      the newest step's figure (viz.step)
+  latest_scan()      the newest slice scan's figure (as sextupoles.slice_measure saved it) under its status line
+  scan_history(...)  the slice scans against time: slopes, offsets and J; the movers and strengths at each scan
 
 A return trial is scored as the deploy simulation scored them: the mean spacing error over its proposals' readings,
-and the fraction of them within 10 um.
+and the fraction of them within 10 um. A slew trial (12-17) is scored the same way per goal segment (the proposals
+between two goal changes, each against the goal in force), with the proposals until the first reading within 10 um.
 """
 from __future__ import annotations
 
@@ -44,6 +49,8 @@ WINDOW_HOURS = 12           # the views' default window: a night shift stays in 
 NC_PER_ELECTRON = 1.602176634e-10
 
 _steps: dict = {}           # step records read so far, by path (they don't change once written)
+_scans: dict = {}           # slice-scan records read so far (without their per-shot arrays), by path
+_manifests: dict = {}       # policy manifests read so far, by policy name
 
 
 # --- reading the records ---------------------------------------------------------------------------------------
@@ -88,29 +95,46 @@ def _step(path: str) -> dict | None:
     return _steps[p]
 
 
-def _cost(values: dict, goal: dict) -> float:
+def _goal_terms(name: str | None) -> list[dict]:
+    """The goals of the policy an episode was scored on, from its manifest: the episode log's first line names it
+    (`goals_of`, 12-15; before that `policy`, in an MBRL episode only), and this kernel's own advise.policy() may be
+    another. This kernel's policy for a log that names none."""
+    if name is None:
+        return advise.policy().manifest["goals"]
+    if name not in _manifests:
+        _manifests[name] = json.loads((controller.POLICIES / name / "policy.json").read_text())
+    return _manifests[name]["goals"]
+
+
+def _cost(values: dict, goal: dict, terms: list[dict]) -> float:
     """The training reward's goal term, as ES minimises it (es.py)."""
     return float(sum(es.WEIGHTS[g["key"]] * abs(controller.transform(values[g["key"]], g["transform"])
                                                 - controller.transform(goal[g["key"]], g["transform"])) / g["scale"]
-                     for g in advise.policy().manifest["goals"]))
+                     for g in terms))
 
 
 def _episode(path: Path) -> dict:
-    """An episode log: its controller and goal, proposals (with their decisions), holds, alerts and run lines."""
+    """An episode log: its controller, policy and goal, proposals (with their decisions; each against the goal in
+    force when it was made, which a slew changes), holds, alerts and run lines. `length` is the policy's second goal:
+    the drive's sigma_z, or the witness's for a witness policy."""
     entries = _jsonl(path)
     first = entries[0] if entries else {}
-    goal = first.get("goal_record", {})
+    goal, name = first.get("goal_record", {}), first.get("goal")
+    terms = _goal_terms(first.get("goals_of") or first.get("policy"))
+    length = terms[1]["key"]
     proposals, holds, runs, alerts, decided = [], [], [], 0, {}
     for e in entries[1:]:
         if "goal_change" in e:
-            goal = e["goal_record"]
+            goal, name = e["goal_record"], e["goal_change"]
         elif "made" in e:
             v = e["values"]
             proposals.append({
                 "n": e["proposal"], "t": datetime.datetime.fromisoformat(e["time"]), "reading": e["reading"],
                 "spacing_um": 1e6 * v["bunch_spacing"], "sigma_z_um": 1e6 * v["drive_sigma_z"],
                 "spacing": 1e6 * abs(v["bunch_spacing"] - goal["bunch_spacing"]),
-                "sigma_z": 1e6 * abs(v["drive_sigma_z"] - goal["drive_sigma_z"]), "cost": _cost(v, goal),
+                "sigma_z": 1e6 * abs(v["drive_sigma_z"] - goal["drive_sigma_z"]), "cost": _cost(v, goal, terms),
+                "goal": name, "length": 1e6 * abs(v[length] - goal[length]), "length_um": 1e6 * v[length],
+                "goal_length_um": 1e6 * goal[length],
                 "L1": e["net"][0], "L2": e["net"][1], "change": e["change"], "asked": e["asked"],
                 "clipped": any(abs(c - a) > 1e-9 for c, a in zip(e["change"], e["asked"])),
                 "period_s": e.get("period_s"), "external": e.get("external") or {}, "armed": e.get("armed"),
@@ -127,6 +151,7 @@ def _episode(path: Path) -> dict:
     for p in proposals:
         p["decision"] = decided.get(p["n"])
     return {"controller": first.get("controller"), "goal": first.get("goal"), "goal_record": first.get("goal_record"),
+            "policy": first.get("goals_of") or first.get("policy"), "length_key": length,
             "start": datetime.datetime.fromisoformat(first["time"]) if "time" in first else None,
             "proposals": proposals, "holds": holds, "alerts": alerts, "runs": runs}
 
@@ -168,7 +193,8 @@ def _running(start: datetime.datetime, logged: set) -> dict | None:
         if not e["runs"] or e["runs"][-1].get("run") != "started" or (e["start"] and e["start"] < start):
             return None
         run = e["runs"][-1]
-        kind = "return" if run.get("schedule") else ("hold" if run.get("armed") else "watch")
+        schedule = run.get("schedule") or []
+        kind = "slew" if len(schedule) > 1 else "return" if schedule else "hold" if run.get("armed") else "watch"
         return {"kind": kind, "time": e["start"], "block": None, "detune": None, "order": None, "stop": None,
                 "minutes": run.get("minutes"), "planned": sum(n for _, n in run.get("schedule") or []) or None,
                 "episode_log": str(log), "running": True, **e}
@@ -217,6 +243,55 @@ def table(trial_list: list[dict] | None = None, since=None, path: Path | None = 
         print(f"{r['time']:11} {r['kind']:6} {r['controller']:7} {str(r['goal'])[:8]:8} {det:14} {r['proposals']:3d} "
               f"{num(r['start_um'], '6.1f')} {num(r['mean_um'], '6.1f')} {num(r['within_10um'], '6.2f')} "
               f"{r['holds']:5d} {r['clipped']:4d} {num(r['period_s'], '6.1f')}  {r['stop']}")
+    return rows
+
+
+def score_slew(trial: dict) -> list[dict]:
+    """A slew trial's segments (the proposals between two goal changes), each scored as score() scores a return trial,
+    against the goal in force: the mean spacing error over its readings, the fraction within 10 um, the mean error of
+    the policy's length goal; and `settle`, the proposals until the first reading within 10 um (None: none was). A
+    segment's first reading is still the last goal's, so the mean includes the transit."""
+    segments = []
+    for q in trial["proposals"]:
+        if not segments or segments[-1]["goal"] != q["goal"]:
+            segments.append({"goal": q["goal"], "first": q["n"], "rows": []})
+        segments[-1]["rows"].append(q)
+    for seg in segments:
+        rows = seg.pop("rows")
+        spacing = np.array([q["spacing"] for q in rows])
+        within = np.flatnonzero(spacing <= WITHIN_UM)
+        seg.update({"proposals": len(rows), "start_um": float(spacing[0]), "mean_um": float(spacing.mean()),
+                    "within_10um": float(np.mean(spacing <= WITHIN_UM)),
+                    "settle": int(within[0]) + 1 if len(within) else None,
+                    "length_um": float(np.mean([q["length"] for q in rows]))})
+    return segments
+
+
+def slew_table(trial_list: list[dict] | None = None, since=None, path: Path | None = None,
+               show: bool = True) -> list[dict]:
+    """One row per slew trial and goal segment (the last WINDOW_HOURS' slews by default), printed (unless not `show`);
+    written as CSV to `path` if given. Returns the rows."""
+    rows = []
+    for t in trial_list if trial_list is not None else trials(since, kinds=("slew",)):
+        if t["kind"] != "slew":
+            continue
+        for seg in score_slew(t):
+            rows.append({"time": t["time"].strftime("%m-%d %H:%M") if t["time"] else "", "controller": t["controller"],
+                         "policy": t.get("policy") or "", "block": t.get("block") or "", **seg,
+                         "stop": "running" if t["running"] else t["stop"]})
+    if path is not None:
+        with open(path, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["time"])
+            w.writeheader()
+            w.writerows(rows)
+    if not show:
+        return rows
+    print(f"{'time':11} {'ctrl':5} {'goal':4} {'from':>4} {'n':>3} {'start':>6} {'mean':>6} {'<=10um':>6} "
+          f"{'settle':>6} {'length':>6}  policy")
+    for r in rows:
+        print(f"{r['time']:11} {r['controller']:5} {str(r['goal'])[:4]:4} {r['first']:4d} {r['proposals']:3d} "
+              f"{r['start_um']:6.1f} {r['mean_um']:6.1f} {r['within_10um']:6.2f} "
+              f"{'' if r['settle'] is None else r['settle']:>6} {r['length_um']:6.1f}  {r['policy']}")
     return rows
 
 
@@ -325,6 +400,47 @@ def blocks(trial_list: list[dict] | None = None, since=None):
     ax.set_ylabel("mean spacing error over the trial (um)")
     ax.set_title(f"{len(groups)} blocks; shaded: the deploy simulation's range for 32-proposal trials\n" +
                  "\n".join(notes), fontsize=9)
+    fig.tight_layout()
+    return fig
+
+
+def slews(trial_list: list[dict] | None = None, since=None):
+    """The newest slew block's trials (of `trial_list`, or of the last WINDOW_HOURS, with the one running) against
+    proposal number: the spacing and the policy's length as read, each goal as a stepped black line, and the net L1
+    and L2 moves; one line per controller, the goal changes dotted. Returns the figure, None if there is no slew."""
+    import matplotlib.pyplot as plt
+
+    found = [t for t in (trial_list if trial_list is not None else trials(since)) if t["kind"] == "slew"
+             and t["proposals"]]
+    if not found:
+        return None
+    done = [t for t in found if not t["running"]]
+    block = [t for t in done if t.get("block") and t["block"] == done[-1].get("block")] or done[-1:]
+    if found[-1]["running"]:            # no block id yet: it belongs to the newest block if that is short of its order
+        block = (block if block and len(block) < len(block[0].get("order") or []) else []) + found[-1:]
+    longest = max(block, key=lambda t: len(t["proposals"]))["proposals"]
+    panels = (("spacing_um", "goal_spacing_um", "spacing (um)"),
+              ("length_um", "goal_length_um", f"{block[-1]['length_key']} (um)"), ("L1", None, PANELS["L1"]),
+              ("L2", None, PANELS["L2"]))
+    fig, axes = plt.subplots(len(panels), 1, figsize=(9, 2.3 * len(panels) + 0.6), sharex=True)
+    for ax, (key, goal, label) in zip(axes, panels):
+        for t in block:
+            ax.plot([q["n"] for q in t["proposals"]], [q[key] for q in t["proposals"]], marker="o", ms=3, lw=1.6,
+                    color=COLOURS.get(t["controller"], "k"), label=t["controller"])
+        if goal:
+            ax.step([q["n"] for q in longest], [q[goal] for q in longest], where="post", color="k", lw=1.2,
+                    label="goal")
+        else:
+            ax.axhline(0, color="0.6", lw=0.8)
+        for seg in score_slew({"proposals": longest})[1:]:
+            ax.axvline(seg["first"] - 0.5, color="0.6", lw=0.8, ls=":")
+        ax.set_ylabel(label)
+    axes[0].legend(fontsize=8, ncol=len(block) + 1, loc="upper right")
+    axes[-1].set_xlabel("proposal")
+    names = "".join(str(seg["goal"]) for seg in score_slew({"proposals": longest}))
+    policy = next((t["policy"] for t in block if t.get("policy")), None)
+    axes[0].set_title(f"slew {names}, policy {policy}, {block[-1]['time']:%m-%d %H:%M}"
+                      + (" (running)" if block[-1]["running"] else ""), fontsize=9)
     fig.tight_layout()
     return fig
 
@@ -470,6 +586,98 @@ def latest_step():
     return None
 
 
+# --- the sextupole block's views (12-17) ------------------------------------------------------------------------
+
+def _scan_files(since: datetime.datetime) -> list[tuple[datetime.datetime, Path]]:
+    """The slice-scan records saved at or after `since` (<shift>/slice/scan_<YYYYMMDD>_<HHMMSS>.json), oldest first."""
+    out = [(datetime.datetime.strptime(f.stem.removeprefix("scan_"), "%Y%m%d_%H%M%S"), f)
+           for f in session.DATA.glob("*/slice/scan_*.json")]
+    return sorted(t for t in out if t[0] >= since)
+
+
+def _scan(path: Path) -> dict | None:
+    """A slice scan's record without its per-shot arrays (cached), or None if it is still being written."""
+    if path not in _scans:
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            return None
+        _scans[path] = {k: record.get(k) for k in ("features", "objective", "slow", "hold", "status")}
+    return _scans[path]
+
+
+def latest_scan():
+    """The newest slice scan's figure, as sextupoles.slice_measure saved it next to the record, under the scan's
+    status line; None if there is none. A scan whose record or figure isn't all there yet is passed over for the one
+    before it."""
+    import matplotlib.pyplot as plt
+
+    for t, path in reversed(_scan_files(_since("all"))[-3:]):
+        record = _scan(path)
+        try:
+            image = plt.imread(path.with_suffix(".png"))
+        except Exception:               # no figure (a held scan), or one partly written
+            image = None
+        if record is None or image is None:
+            continue
+        fig, ax = plt.subplots(figsize=(11, 11 * image.shape[0] / image.shape[1]))
+        ax.imshow(image)
+        ax.axis("off")
+        fig.suptitle(record.get("status") or f"{path.name}, {t:%H:%M:%S}", fontsize=9)
+        fig.tight_layout()
+        return fig
+    return None
+
+
+def scan_history(since=None):
+    """The slice scans of the last WINDOW_HOURS against time (one point per scan): the witness's and the drive's slopes
+    (mm, mrad) and the drive - witness offsets (um, urad), with the fixed tolerances dotted; J; and the settings each
+    scan read before its sweep, as changes from the first scan shown: the mover setpoints (mm) and the sextupole
+    strength setpoints (kG). A held scan (no features) is a grey line. Returns the figure, None if there is no scan."""
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    from . import sextupoles
+
+    scans = [(t, r) for t, f in _scan_files(_since(since)) if (r := _scan(f)) is not None]
+    if not scans:
+        return None
+    good = [(t, r) for t, r in scans if r.get("features")]
+    planes = sextupoles.PLANES
+    groups = (("witness slopes (mm, mrad)", [f"wit_a1_{u}" for u in planes], sextupoles.TOLERANCE["a1_x"]),
+              ("drive slopes (mm, mrad)", [f"dri_a1_{u}" for u in planes], sextupoles.TOLERANCE["a1_x"]),
+              ("drive - witness (um, urad)", [f"off_{u}" for u in planes], sextupoles.TOLERANCE["off_x"]))
+    fig, axes = plt.subplots(6, 1, figsize=(9, 13), sharex=True)
+    for ax, (label, keys, tol) in zip(axes, groups):
+        for k, u in zip(keys, planes):
+            ax.plot([t for t, _ in good], [r["features"][k] for _, r in good], marker="o", ms=3, lw=1.2,
+                    label=u.replace("p", "'"))
+        for y in (-tol, 0, tol):
+            ax.axhline(y, color="0.6", lw=0.8, ls=":" if y else "-")
+        ax.set_ylabel(label)
+    axes[0].legend(fontsize=8, ncol=4, loc="upper right")
+    axes[3].semilogy([t for t, _ in good], [r["objective"]["J"] for _, r in good], "k", marker="o", ms=3, lw=1.2)
+    axes[3].set_ylabel("J (um urad)")
+    first = scans[0][1].get("slow") or {}
+    for ax, label, names in ((axes[4], "mover setpoint change (mm)", {a: pv[0] for a, pv in pvs.MOVER_AXES.items()}),
+                             (axes[5], "strength change (kG)", {m: pv[0] for m, pv in pvs.STRENGTHS.items()})):
+        for name, pv in names.items():
+            points = [(t, r["slow"][pv] - first[pv]) for t, r in scans if pv in first and pv in (r.get("slow") or {})]
+            ax.plot([t for t, _ in points], [d for _, d in points], marker="o", ms=3, lw=1.2, label=name)
+        ax.axhline(0, color="0.6", lw=0.8)
+        ax.set_ylabel(label)
+        ax.legend(fontsize=7, ncol=4, loc="upper left")
+    for ax in axes:
+        for t, r in scans:
+            if not r.get("features"):
+                ax.axvline(t, color="0.75", lw=1.0)
+    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    axes[0].set_title(f"{len(scans)} slice scans, {scans[0][0]:%m-%d %H:%M} to {scans[-1][0]:%H:%M}; "
+                      f"{len(scans) - len(good)} held", fontsize=9)
+    fig.tight_layout()
+    return fig
+
+
 # --- status and the live view -----------------------------------------------------------------------------------
 
 def status() -> str:
@@ -542,8 +750,9 @@ def save_finished(since=None) -> list[Path]:
             continue
         folder = _plots(t["episode_log"])
         stem = f"{t['time']:%Y%m%d_%H%M%S}_{t['kind']}_{t['controller']}"
-        for name, draw in ((f"{stem}.png", lambda: convergence([t])),
-                           *(((f"{stem}_series.png", lambda: hold_series(t)),) if t["kind"] != "return" else ())):
+        for name, draw in ((f"{stem}.png", lambda: slews([t]) if t["kind"] == "slew" else convergence([t])),
+                           *(((f"{stem}_series.png", lambda: hold_series(t)),)
+                             if t["kind"] not in ("return", "slew") else ())):
             if not (folder / name).exists():
                 fig = draw()
                 fig.savefig(folder / name, dpi=110)
@@ -559,9 +768,24 @@ def save_finished(since=None) -> list[Path]:
             fig.savefig(name, dpi=110)
             plt.close(fig)
             written.append(name)
+    slew_blocks = {}
+    for t in trial_list:
+        if t["kind"] == "slew" and t.get("block"):
+            slew_blocks.setdefault(t["block"], []).append(t)
+    for block, group in slew_blocks.items():
+        if any(t["running"] for t in group) or len(group) < len(group[0].get("order") or []):
+            continue                    # a block still running
+        name = _plots(group[0]["episode_log"]) / f"slew_block_{block.replace(':', '')}.png"
+        if not name.exists():
+            fig = slews(group)
+            fig.savefig(name, dpi=110)
+            plt.close(fig)
+            written.append(name)
     if trial_list:
         folder = _plots(trial_list[-1]["episode_log"])
         table(trial_list, path=folder / "trials.csv", show=False)
+        if slew_blocks:
+            slew_table(trial_list, path=folder / "slews.csv", show=False)
     return written
 
 
@@ -574,11 +798,30 @@ def _plots(episode_log: str) -> Path:
     return folder
 
 
+def _trend(show):
+    """live()'s LPS trend: the newest slew block if the newest trial is a slew, else the return trials' convergence."""
+    t = trials()
+    return slews(t) if t and t[-1]["kind"] == "slew" else convergence(show=show)
+
+
+def _views(view: str | None, show) -> tuple:
+    """live()'s figures: the LPS ones (the newest step, the trend) or the sextupole block's (the newest slice scan,
+    the scan history); with no `view`, whichever of a step and a slice scan was saved last."""
+    if view is None:
+        steps, scans = _step_files(_since("all")), _scan_files(_since("all"))
+        view = "sextupoles" if scans and (not steps or scans[-1][0] > steps[-1][0]) else "lps"
+    if view == "sextupoles":
+        return ("the newest slice scan", latest_scan), ("the scan history", scan_history)
+    return ("the newest step", latest_step), ("the trend", lambda: _trend(show))
+
+
 def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save: bool = True,
-         iterations: int | None = None) -> None:
-    """Redraws every `every_s` until the kernel is interrupted (or for `iterations`): the status line, the newest step's
-    figure, and the last WINDOW_HOURS' convergence (`show` as in convergence()); with `save`, the finished trials'
-    figures and the table (save_finished)."""
+         iterations: int | None = None, view: str | None = None) -> None:
+    """Redraws every `every_s` until the kernel is interrupted (or for `iterations`): the status line; then the newest
+    step's figure and the last WINDOW_HOURS' convergence (`show` as in convergence()), or the newest slew block when
+    the newest trial is a slew; during the sextupole block, the newest slice scan and the scan history instead (the
+    choice follows whichever was saved last, a step or a slice scan; `view` "lps" or "sextupoles" fixes it). With
+    `save`, the finished trials' figures and the tables (save_finished)."""
     import matplotlib.pyplot as plt
     from IPython.display import clear_output, display
 
@@ -587,8 +830,7 @@ def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save
         while iterations is None or n < iterations:
             n += 1
             clear_output(wait=True)
-            for name, draw in (("status", status), ("the newest step", latest_step),
-                               ("convergence", lambda: convergence(show=show)),
+            for name, draw in (("status", status), *_views(view, show),
                                *((("saving", save_finished),) if save else ())):
                 try:                    # a file caught mid-write, say: note it and go on; the next refresh retries
                     out = draw()

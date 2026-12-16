@@ -24,6 +24,7 @@ Records from before 12-06 are in day folders, data/<date>_<stage>/ (S1-S9, V2), 
 the host; the readers (monitor.py, tools/session_table.py) read both."""
 from __future__ import annotations
 
+import concurrent.futures
 import datetime
 import getpass
 import hashlib
@@ -536,6 +537,10 @@ def frame_arrays(capture) -> dict:
             "update_value": [u.value for u in capture.updates]}
 
 
+_npz_writer = concurrent.futures.ThreadPoolExecutor(max_workers=1)   # step()'s .npz, written in the background
+_npz_saving = None                                                   # the newest step's .npz write (a Future)
+
+
 class Reading(NamedTuple):
     """A step()'s reading: its record (saved as JSON at `path`), each polarity's median frame and the capture's
     updates (machine.Update), for show()."""
@@ -563,26 +568,29 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     Without both polarities, an off frame or a cut the reading is invalid (its checks say which), but everything the
     frames allow is still computed and recorded. Saves steps/step_<time>.json (the reading and its checks,
     counts, the reference fit and its off frames' beam width, the summary of each L1 and L2 PV, each bunch-length
-    and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read just
-    before it (None if it didn't answer), timing, peak memory, and each frame's pulse ID, timestamp, readbacks, tag,
-    drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same, every update, the
-    reference and the two median frames).
+    and drift PV and each beam PV over the capture (acquire.summarise), each magnet and slow PV (pvs.SLOW) read once
+    just after it, while the frames are processed (None if it didn't answer), timing (reads_after_reading: how long
+    the step waited for those reads after the processing), peak memory, and each frame's pulse ID, timestamp,
+    readbacks, tag, drop, intensity, beam x RMS and band statistics) and .npz (every frame's hand crop with the same,
+    every update, the reference and the two median frames). The .npz is written in a background thread, so step()
+    returns once the record is saved; the next step() waits for it and raises if writing it failed.
     """
     import resource
     import numpy as np
     from . import acquire, machine, pvs, screen
 
     start = time.perf_counter()
-    before = machine.describe([*pvs.MAGNETS, *pvs.SLOW])        # one read each, outside the capture (SLC among them)
-    read_before = time.perf_counter()
     capture = acquire.capture(seconds, drop_s)
     if not capture.frames:
         raise NoFrames(f"no frame in {seconds} s: is the camera publishing?")
     captured = time.perf_counter()
+    # one read each, outside the capture (SLC among them), while the frames are processed (12-14: ~1 s off each step)
+    reads = machine.describe_later([*pvs.MAGNETS, *pvs.SLOW])
     crops = np.stack([screen.trained_frame(f.data, capture.camera) for f in capture.frames])
     x = screen.x_positions(capture.camera["RESOLUTION"])
     read = screen.read_step(crops, capture.tags, capture.drop, background.image, x, streak_um_per_deg, cut_polarity)
     done = time.perf_counter()
+    read_once = reads.result()
 
     reference = None
     if read.reference is not None:
@@ -596,10 +604,11 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
                      "off_x_rms_mm": {"median": float(np.median(widths)), "max": max(widths)}}
     polarity = {}
     for sign in ("+", "-"):
-        kept = [i for i, (t, d) in enumerate(zip(capture.tags, capture.drop)) if t == sign and not d]
+        kept = read.kept[sign]
         stats = [read.stats[i] for i in kept if read.stats[i] is not None]
         polarity[sign] = {"frames": len(kept), "kept": len(stats),
-                          "dropped": int(np.sum((capture.tags == sign) & capture.drop))}
+                          "dropped": int(np.sum((capture.tags == sign) & capture.drop)),
+                          "unstreaked": int(np.sum((capture.tags == sign) & ~capture.drop)) - len(kept)}
         if kept:
             polarity[sign]["intensity"] = float(np.median([read.intensity[i] for i in kept]))
         if stats:
@@ -615,15 +624,17 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
         "tags": dict(Counter(capture.tags)), "reference": reference, "cut_row": read.cut, "polarity": polarity,
         "reading": None if r is None else {
             "spacing_um": 1e6 * r["spacing"], "drive_sigma_z_um": 1e6 * r["drive_sigma_z"],
+            "witness_sigma_z_um": 1e6 * r["witness_sigma_z"],
             "drive_charge_fraction": r["drive_charge_fraction"], "edge_frac": r["edge_frac"],
             "cut_sens_um": 1e6 * r["cut_sens"], "polarity_disagreement": r["polarity_disagreement"]},
         "checks": read.checks, "valid": all(read.checks.values()),
         "phases": {name: acquire.summarise(capture.updates, name) for name in [*pvs.L1, *pvs.L2]},
         "drift": {name: acquire.summarise(capture.updates, name) for name in [*pvs.BLEN, *pvs.DRIFT]},
         "beam": {name: acquire.summarise(capture.updates, name) for name in pvs.BEAM},
-        "magnets": {name: None if before[name] is None else before[name]["value"] for name in pvs.MAGNETS},
-        "slow": {name: None if before[name] is None else before[name]["value"] for name in pvs.SLOW},
-        "timing_s": {"capture": captured - start, "read_before": read_before - start, "reading": done - captured},
+        "magnets": {name: None if read_once[name] is None else read_once[name]["value"] for name in pvs.MAGNETS},
+        "slow": {name: None if read_once[name] is None else read_once[name]["value"] for name in pvs.SLOW},
+        "timing_s": {"capture": captured - start, "reading": done - captured,
+                     "reads_after_reading": time.perf_counter() - done},
         "peak_memory_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024,
         "per_frame": {"pulse_id": [f.pulse_id for f in capture.frames],
                       "timestamp": [f.timestamp for f in capture.frames],
@@ -636,7 +647,11 @@ def step(background: Background, streak_um_per_deg: float, seconds: float = 15, 
     if read.reference is not None:
         arrays.update(reference_image=read.reference.image, reference_centroids=read.reference.centroids,
                       reference_shifts=read.reference.shifts)
-    np.savez_compressed(path.with_suffix(".npz"), **arrays)
+    # in the background: compressing every frame takes ~3 s, which the proposal and its writes need not wait for (12-14)
+    global _npz_saving
+    previous, _npz_saving = _npz_saving, _npz_writer.submit(np.savez_compressed, path.with_suffix(".npz"), **arrays)
+    if previous is not None:
+        previous.result()           # the step before's, written long since: raises here, once, if writing it failed
     return Reading(record, relative(path), read.medians, capture.updates)
 
 

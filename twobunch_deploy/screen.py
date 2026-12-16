@@ -5,8 +5,9 @@ energy cut and the step reading.
 The frame processing and the step reading re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py:
 preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
 band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
-Tests check them against both on DAQ frames, and the step readings against the v7 replay. The one departure is the
-energy cut, found from the bunches' regions in the image (regions(), 12-03).
+Tests check them against both on DAQ frames, and the step readings against the v7 replay. The departures are the
+energy cut, found from the bunches' regions in the image (regions(), 12-03), and that only streaked + and - frames are
+read (STREAKED_X_RMS, 12-14).
 """
 from __future__ import annotations
 
@@ -44,6 +45,13 @@ UNSTREAKED_X_RMS = 0.6e-3    # m: an off frame goes into the reference only if i
                             # partly streaked (0.6-4.4 mm), and their streaked light made rows of the reference fit at the
                             # crop's edge, which smeared the drive and read sigma_z 60-155 um (12-03)
 MIN_UNSTREAKED = 3          # with fewer unstreaked off frames than this, all of them are used
+STREAKED_X_RMS = 0.35e-3    # m: a + or - frame is read only if its beam's x RMS (row-corrected) is at least this, i.e.
+                            # streaked. In the off windows the phase readback passes +-90 while the beam is unstreaked,
+                            # so frames there get tagged + or - (12-03/04: 15% of the + frames read, 5% of the -; they
+                            # read a spacing near 0, read it 1.6 um low (median; up to 22 um) and made 7 of the
+                            # 14 steps whose + and - offsets disagreed). They read 0.15-0.3 mm (99.6% under 0.35 mm).
+                            # Streaked frames read ~1.2 mm, but only 0.42 mm at the smallest valid spacing of 12-03/04
+                            # (67 um; 0.38 mm at 10% less streak) and in April's E331 runs, so 0.6 mm would drop them
 MAX_SHIFT_SPAN = 90         # columns: a valid reading's reference shifts its rows by a span of at most this. On 12-03,
                             # 95 % of the steps spanned 47 or less and every broken reference 123-258
 
@@ -234,7 +242,7 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     with less intensity. `x` is each column's x (m, x_positions). None if a band is empty.
 
     Returns cut_row; witness_low (the witness is the rows up to the cut); x_d and x_w, the drive and witness x
-    centroids (m); var_d, the drive's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
+    centroids (m); var_d and var_w, the drive's and the witness's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
     the fraction of the intensity within EDGE_BAND of the crop's x edges; off_cut_hi and off_cut_lo, x_d - x_w
     with the cut SENS_ROWS rows higher and lower (the witness on the same side).
     """
@@ -250,8 +258,10 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     x_d = np.average(x, weights=drive_x)
     both_x = drive_x + witness_x
     k = max(1, int(round(EDGE_BAND / abs(float(x[1] - x[0])))))      # columns in an edge band
+    x_w = np.average(x, weights=witness_x)
     out = {"cut_row": int(cut), "witness_low": witness_low, "x_d": float(x_d),
-           "x_w": float(np.average(x, weights=witness_x)), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "x_w": float(x_w), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "var_w": float(np.average((x - x_w) ** 2, weights=witness_x)),
            "frac_d": float(q_d / (q_d + q_w)),
            "edge_frac": float((both_x[:k].sum() + both_x[-k:].sum()) / max(both_x.sum(), 1e-30))}
     for key, shift in (("off_cut_hi", SENS_ROWS), ("off_cut_lo", -SENS_ROWS)):
@@ -329,6 +339,8 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     statistic's median per polarity gives:
     - spacing: the drive-witness offsets' half-difference, (x_d - x_w at +V minus at -V) / 2 S;
     - drive_sigma_z: the square root of the mean of the two drive x variances, over |S| (screen resolution included);
+    - witness_sigma_z: the mean of the two polarities' median witness x RMS, over |S| (resolution included; the
+      definition of the 12-14 second-objective study, lps_second_objective/read_steps.py);
     - drive_charge_fraction: the mean of the two;
     - edge_frac: the larger of the two;
     - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower;
@@ -347,6 +359,8 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     lo = (median(plus, "off_cut_lo") - median(minus, "off_cut_lo")) / (2 * streak)
     return {"spacing": (offset_plus - offset_minus) / (2 * streak),
             "drive_sigma_z": float(np.sqrt(0.5 * (median(plus, "var_d") + median(minus, "var_d")))) / abs(streak),
+            "witness_sigma_z": 0.5 * (float(np.median([np.sqrt(s["var_w"]) for s in plus]))
+                                      + float(np.median([np.sqrt(s["var_w"]) for s in minus]))) / abs(streak),
             "drive_charge_fraction": 0.5 * (median(plus, "frac_d") + median(minus, "frac_d")),
             "edge_frac": max(median(plus, "edge_frac"), median(minus, "edge_frac")),
             "cut_sens": 0.5 * abs(hi - lo),
@@ -374,6 +388,7 @@ class StepReading(NamedTuple):
     medians: dict                   # "+" and "-": the median of the polarity's kept frames, processed and corrected
     reading: dict | None            # reading() of the kept frames; None unless both polarities have one with stats
     checks: dict                    # what a valid reading needs, each True or False
+    kept: dict                      # "+" and "-": the frames read (tagged so, not dropped and streaked), by index
 
 
 def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background: np.ndarray, x: np.ndarray,
@@ -383,7 +398,7 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     2. the row-correction reference from the off frames (row_reference), and each + and - frame's rows shifted by it;
     3. the step's cut from the kept frames of `cut_polarity` (step_cut; "+" as the DAQ analysis, "-" where the
        session's TCAV sign pairing is reversed against E300's, as on E331), and each + and - frame's band
-       statistics at that cut;
+       statistics at that cut. Kept: not dropped, and streaked, its beam x RMS at least STREAKED_X_RMS (12-14);
     4. the reading from the kept frames with statistics (reading).
     The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference whose row
     shifts span at most MAX_SHIFT_SPAN columns, a cut, |spacing| above SPACING_FLOOR and the edge fraction below
@@ -403,14 +418,15 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     # frame index -> processed frame; the + and - frames corrected
     frames = {i: image if reference is None or tags[i] == "off" else shift_rows(image, reference.shifts)
               for i, image in processed.items()}
-    kept = {sign: [i for i in frames if tags[i] == sign and not drop[i]] for sign in ("+", "-")}
+    widths = [x_rms(frames[i], x) if i in frames else None for i in range(len(tags))]
+    kept = {sign: [i for i in frames if tags[i] == sign and not drop[i] and (widths[i] or 0) >= STREAKED_X_RMS]
+            for sign in ("+", "-")}
     cut = step_cut([frames[i] for i in kept[cut_polarity]])
     stats = [band_stats(frames[i], x, cut) if i in frames and tags[i] != "off" and cut is not None else None
              for i in range(len(tags))]
     good = {sign: [stats[i] for i in kept[sign] if stats[i] is not None] for sign in ("+", "-")}
     result = reading(good["+"], good["-"], streak_um_per_deg) if good["+"] and good["-"] else None
     intensity = [float(frames[i].sum()) if i in frames else None for i in range(len(tags))]
-    widths = [x_rms(frames[i], x) if i in frames else None for i in range(len(tags))]
     checks = {f"+ frames >= {MIN_FRAMES}": len(good["+"]) >= MIN_FRAMES,
               f"- frames >= {MIN_FRAMES}": len(good["-"]) >= MIN_FRAMES,
               "row-correction reference": reference is not None,
@@ -426,4 +442,4 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
                   all(kept[sign] and np.median([intensity[i] for i in kept[sign]]) >= MIN_INTENSITY
                       for sign in ("+", "-"))}
     medians = {sign: np.median([frames[i] for i in kept[sign]], axis=0) for sign in kept if kept[sign]}
-    return StepReading(reference, cut, stats, intensity, widths, medians, result, checks)
+    return StepReading(reference, cut, stats, intensity, widths, medians, result, checks, kept)

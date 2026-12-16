@@ -7,7 +7,9 @@ import pytest
 
 from twobunch_deploy import sextupoles, sx_rl
 
-POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7"]     # the Kalman step alone; with the trained network m7
+POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2"]   # Kalman alone; + network; network alone (x2)
+CASES = [(p, prior) for p in POLICIES for prior in ("", "_gridprior")       # prior "": the picked state's model;
+         if (sx_rl.POLICIES / p / f"reference{prior}.json").exists()]      # "_gridprior": R_model None
 
 
 def episodes(policy, prior=""):
@@ -21,8 +23,7 @@ def test_manifest_matches_the_deploy_module(policy):
     assert np.allclose(m["weights"], sextupoles.scale({"wit": 0.0033, "dri": 0.0072}))
 
 
-@pytest.mark.parametrize("prior", ["", "_gridprior"])         # the picked state's model; R_model None (grid prior)
-@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("policy,prior", CASES)
 @pytest.mark.parametrize("k", range(6))
 def test_replays_the_reference(policy, k, prior):
     ep = episodes(policy, prior)[k]

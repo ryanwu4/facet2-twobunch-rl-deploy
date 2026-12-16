@@ -4,11 +4,13 @@
 - get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
   gain, pixel size, and where its array comes from and its size
 - updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
-- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
+- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs()); describe_later()
+  the same in a thread of its own
 - arrays(): one read of several waveform PVs, every element (the BSA history buffers of a slice scan, slicescan.py)
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import time
 from typing import NamedTuple
@@ -172,3 +174,12 @@ def arrays(names: list[str]) -> dict:
     finally:
         for pv in channels:
             pv.disconnect()
+
+
+_reader = concurrent.futures.ThreadPoolExecutor(max_workers=1, initializer=epics.ca.use_initial_context)
+
+
+def describe_later(names: list[str]) -> concurrent.futures.Future:
+    """describe(names) in a thread of its own, attached to pyepics' initial context as the PV log's thread is, so the
+    reads overlap other work. Its result() waits for describe()'s dict (and raises what describe() raised)."""
+    return _reader.submit(describe, names)
