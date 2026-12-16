@@ -1,11 +1,11 @@
 """The deploy module's correct() / calibrate() / where() / go_to(), unchanged, on the simulated beam.
 
-twobunch_deploy.sextupoles is loaded from the sx_tune worktree as is, inside a stand-in package whose `actuate` and
-`session` are the fakes below (pvs is the real one): writes go to the Plant with the deploy module's own checks (one
-step per write, the net budget per mover, the absolute limit, the S2 x movers never the same way), records go
-nowhere, and prompts are refused (approve=False is always passed). The source of every function and constant the
-simulation relies on is hashed and checked against the pinned hashes (sx_tune 4a28f0f, 12-14; pinned copies in logs/), so
-a changed correct() can't slip into a gate run unnoticed; edits elsewhere in the file are allowed.
+twobunch_deploy.sextupoles is loaded from this checkout as is (or from another: SX_DEPLOY_SRC), inside a stand-in
+package whose `actuate` and `session` are the fakes below (pvs is the real one): writes go to the Plant with the deploy
+module's own checks (one step per write, the net budget per mover, the absolute limit, the S2 x movers never the same
+way), records go nowhere, and prompts are refused (approve=False is always passed). The simulated movers have no cams.
+gate.replica_check() compares the training's loop (trials.loop) with this correct() trial for trial, so a changed
+correct() can't slip into a training or gate run unnoticed.
 """
 from __future__ import annotations
 
@@ -23,36 +23,8 @@ import numpy as np
 import common as C
 
 import os
-# the deploy package to load: the sx_tune worktree (the gate's correct()), or another (SX_DEPLOY_SRC), e.g. the sx-rl
-# worktree whose correct(proposer=name) runs a policy through sx_rl.py
 SRC = Path(os.environ["SX_DEPLOY_SRC"]) if os.environ.get("SX_DEPLOY_SRC") else C.DEPLOY / "twobunch_deploy"
-STRICT = False            # the gate checks the loop replica against the live correct() instead (gate.replica_check)
-LIVE_HASHES: dict = {}
-PINNED = {  # sx_tune 4a28f0f (12-14 evening: Marquardt damping in solve()): what the simulation relies on
-    "correct": "dd1d67e0c77d",
-    "verdict": "3eb60e9a15b6",
-    "tolerance": "cba875af854d",
-    "solve": "f83e6291a7f6",
-    "broyden": "8d43382f0aee",
-    "_bounds": "4a9f3cc3be72",
-    "scale": "4d113249d437",
-    "where": "44c1ed336ae2",
-    "go_to": "4cdfa38483de",
-    "movers": "80370dcb0331",
-    "fit": "f0d5593a44a2",
-    "calibrate": "94cfd868b53e",
-    "_calibrate": "0df22ccc7288",
-    "design": "84d29289daa1",
-    "AXES": "6ba35b29ecdf",
-    "BETA": "65a0793a65db",
-    "DRIVE_WEIGHT": "988d9bc1d49a",
-    "FEATURES": "e866f4eb9e60",
-    "LAMBDA": "466320e90389",
-    "MAX_SCANS": "d1b05a947026",
-    "STEPS": "9ad094719730",
-    "TOLERANCE": "5485602f5123",
-    "DETUNE_MM": "f0e5c2eb66a9",
-}
+LIVE_HASHES: dict = {}    # the loaded sextupoles.py's functions and constants, hashed (kept in a gate's summary)
 
 
 def source_hashes(path) -> dict:
@@ -77,10 +49,25 @@ class FakeActuate(types.ModuleType):
         self.plant = plant
         self.net = {m: float(v) for m, v in zip(C.MOVERS, net_movers)}
         self.abs0 = {m: (absolute or C.ARM_ABS)[m] - self.net[m] for m in C.MOVERS}    # setpoints at arm
-        self.limits = dict(limits or C.MOVER_LIMITS)
+        self.limits = {"reach": 0.0, **(limits or C.MOVER_LIMITS)}
 
     def state(self):
-        return {"armed": True, "net_kinds": None, "write": {"mover": dict(self.limits)}, "net": {"mover": dict(self.net)}}
+        return {"armed": True, "net_kinds": None, "write": {"mover": dict(self.limits)}, "net": {"mover": dict(self.net)},
+                "ledger": "sim"}
+
+    # the simulated movers have no cams: every setpoint is in reach (the plants the policies train on don't model them;
+    # on the machine correct() clips a policy's move to the cams' room like any other proposer's)
+    @staticmethod
+    def mover_rolls():
+        return {m: 0.0 for m in sorted({m.split("_")[0] for m in C.MOVERS})}
+
+    @staticmethod
+    def cam_arguments(x, y, roll_mrad=0.0):
+        return [0.0, 0.0, 0.0]
+
+    @staticmethod
+    def cam_margin(x, y, roll_mrad=0.0):
+        return -np.inf
 
     def mover_setpoints(self):
         return {m: self.abs0[m] + self.net[m] for m in C.MOVERS}
@@ -123,14 +110,8 @@ class FakeSession(types.ModuleType):
 
 
 def _load():
-    now = source_hashes(SRC / "sextupoles.py")
-    changed = [k for k, v in PINNED.items() if now.get(k) != v]
-    if changed and STRICT:
-        raise RuntimeError(f"sextupoles.py: {changed} changed since they were pinned; re-check and re-pin")
-    if changed:
-        print(f"note: sextupoles.py {changed} differ from the 4a28f0f pins (the gate's replica check decides)")
     global LIVE_HASHES
-    LIVE_HASHES = now
+    LIVE_HASHES = source_hashes(SRC / "sextupoles.py")
     pkg = types.ModuleType("twobunch_deploy_sim")
     pkg.__path__ = [str(SRC)]
     sys.modules["twobunch_deploy_sim"] = pkg

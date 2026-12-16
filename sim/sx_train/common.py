@@ -1,7 +1,7 @@
 """Shared constants and the nominal model for the 12-17 sextupole RL arms.
 
-Feature order, tolerances and J weights are those of the deploy module (sx_tune worktree, twobunch_deploy/sextupoles.py,
-pinned copy in logs/). The nominal model (the "model start" response the classical baseline is handed) comes from the
+Feature order, tolerances and J weights are those of the deploy module (twobunch_deploy/sextupoles.py; fake_deploy
+asserts they agree). The nominal model (the "model start" response the classical baseline is handed) comes from the
 response library when its grid file exists, else from the stand-in: the 12-04 measured S2 columns plus fixed random S1
 columns (seed 1217) at the size the warm-control surrogate gives S1 relative to S2 at the BPMs.
 """

@@ -139,7 +139,8 @@ def loop(pl, proposer, target: np.ndarray, noise: np.ndarray = C.NOISE["linear"]
     scan at the same point; proposer.propose(f, x, lo, hi) -> dx from the mean of the scans at the present point;
     proposer.observe(dx, df, f_new, worse) after the move's scan. The deploy's own verdict() and tolerance() decide;
     the same accept / revert rule, the same "R dx below the noise" and "moves nothing" stops (if `floor_stop`; the
-    proposer's R is its own), the same scan limit."""
+    proposer's R is its own), the same scan limit, and the same end: at its best point unless two scans judged the
+    point it ended at (12-15)."""
     net = pl.set_m.copy()
     history = []
 
@@ -153,7 +154,7 @@ def loop(pl, proposer, target: np.ndarray, noise: np.ndarray = C.NOISE["linear"]
     f, w, miss = scan("start")
     here = [f]
     x = where(net)
-    best, done, stop = (miss, x.copy(), f), False, "the scan limit"
+    best, done, judged, stop = (miss, x.copy(), f), False, False, "the scan limit"
     fz = [C.AXIS_NAMES.index(a) for a in (frozen or [])]
 
     def bounds_f(net_, x_):
@@ -171,10 +172,10 @@ def loop(pl, proposer, target: np.ndarray, noise: np.ndarray = C.NOISE["linear"]
             proposer.again(f2)
             continue
         if v == "within":
-            done, stop = True, f"within tolerance (mean of {len(here)} scans)"
+            done, judged, stop = True, True, f"within tolerance (mean of {len(here)} scans)"
             break
         if v == "floor" and floor_stop:
-            stop = f"the noise floor (mean of {len(here)} scans)"
+            judged, stop = True, f"the noise floor (mean of {len(here)} scans)"
             break
         f = np.mean(here, axis=0)
         x = where(net)
@@ -200,6 +201,8 @@ def loop(pl, proposer, target: np.ndarray, noise: np.ndarray = C.NOISE["linear"]
             here = [f_new]
             if miss_new < best[0]:
                 best = (miss_new, where(net), f_new)
+    if not judged and np.any(np.abs(where(net) - best[1]) > 1e-6):
+        net = go_to(pl, net, best[1])
     return score(pl, done, len(history), stop, noise, target_scans)
 
 

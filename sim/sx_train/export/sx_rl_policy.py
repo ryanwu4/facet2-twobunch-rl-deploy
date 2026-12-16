@@ -1,5 +1,5 @@
 """An exported sextupole RL proposer (12-17), numpy only: the Kalman model step, the network's forward pass, its inputs
-built exactly as in training (2026-12-14_sextupole_rl/policy.py), and the proposer's bookkeeping between scans.
+built exactly as in training (policy.py), and the proposer's bookkeeping between scans.
 
 It replaces correct()'s solve + Broyden step and nothing else. The loop around it is correct()'s (the 12-14 evening
 version with verdict()): the same start scan, the same verdicts (a second scan at the same point before stopping on

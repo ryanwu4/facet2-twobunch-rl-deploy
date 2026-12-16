@@ -18,7 +18,8 @@ correct() and the policy are on the night), the plant's true scan noise 1.0-1.4x
 that noise. --noise sim: the sim's per-episode estimate (the earlier gates' convention). A policy trained for one and run
 with the other loses (README, dry run 12-15).
 
-PASS = parity and replay below 1e-9 and the paired score difference (network - least squares) has its 95 % bootstrap
+PASS = the training's loop matches this checkout's correct() trial for trial (gate.replica_check), parity and replay
+below 1e-9, and the paired score difference (network - least squares) has its 95 % bootstrap
 upper bound below +0.3 scans (the existing gate's margin).
 
 Experiment use: --save_at 5,10,20 keeps the best-so-far checkpoint at those minutes (runs/dayof_<name>/best_<m>min.pt);
@@ -191,7 +192,9 @@ def main():
     times["reference"] = time.time() - t
 
     # ---- 5. a short gate on plants around the calibration: network vs least squares on the same R
+    import gate
     t = time.time()
+    differ = gate.replica_check()
     G = D.sample_around(cal, a.gate_n, seed=48000 + 1000 * a.seed, kind="ledger", **rand)
     rows = []
     with D.FD.quiet():
@@ -201,11 +204,12 @@ def main():
     w_lsq = float(np.mean([r["lsq"]["within"] for r in rows]))
     dsc = D.boot([D.score(r["net"]) - D.score(r["lsq"]) for r in rows])
     times["gate"] = time.time() - t
-    ok = par < 1e-9 and rep < 1e-9 and dsc[2] < 0.3
+    ok = differ == 0 and par < 1e-9 and rep < 1e-9 and dsc[2] < 0.3
     times["total"] = time.time() - T0
-    summary.update(parity=par, replay=rep, gate={"n": a.gate_n, "within_net": w_net, "within_lsq": w_lsq,
+    summary.update(loop_differs=differ, parity=par, replay=rep, gate={"n": a.gate_n, "within_net": w_net, "within_lsq": w_lsq,
                                                  "score_diff": dsc}, passed=ok, times=times)
     (run / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
+    print(f"the training's loop against this checkout's correct(): {differ} of 80 trials differ")
     print(f"export {folder}: numpy-torch parity {par:.1e}, reference replay {rep:.1e}")
     print(f"gate ({a.gate_n} trials on plants around the calibration): within network {w_net:.3f}, least squares on "
           f"the same R {w_lsq:.3f}; score network - least squares {dsc[0]:+.2f} [{dsc[1]:+.2f}, {dsc[2]:+.2f}] scans")
