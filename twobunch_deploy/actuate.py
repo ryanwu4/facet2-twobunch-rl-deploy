@@ -352,9 +352,14 @@ def tcav_rest() -> dict:
     """The XTCAV's state now, and whether it is at rest (pvs): enable 0, both PAD delays at accelerate and the
     amplitude under TCAV_REST_MV. Never so while a toggler runs: its off windows have the delays at standby. The
     klystron's on-beam PV is read for the record only (how soon it follows a switch isn't known: on 12-15 its last
-    update was 37 s old). Reads only."""
+    update was 37 s old), so None if it doesn't answer: it neither stops a start nor spoils a stop (12-16). Reads
+    only."""
+    try:
+        on_beam = machine.get(pvs.TCAV_ON_BEAM)
+    except TimeoutError:
+        on_beam = None
     state = {"enable": machine.get(pvs.TCAV_ENABLE), "delays": [machine.get(n) for n in pvs.TCAV_PAD_DELAYS],
-             "amplitude": machine.get(pvs.TCAV_AMPLITUDE), "on beam": machine.get(pvs.TCAV_ON_BEAM)}
+             "amplitude": machine.get(pvs.TCAV_AMPLITUDE), "on beam": on_beam}
     return {**state, "at rest": bool(state["enable"] == 0 and state["delays"] == list(pvs.TCAV_DELAYS_ON)
                                      and state["amplitude"] < TCAV_REST_MV)}
 
