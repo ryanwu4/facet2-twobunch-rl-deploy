@@ -18,7 +18,7 @@ import pytest
 
 from conftest import REPO, SLICE_SCANS, needs_scans, needs_slice_code
 from test_slicebpm import his
-from twobunch_deploy import pvs, session, slicebpm, slicescan
+from twobunch_deploy import monitor, pvs, session, slicebpm, slicescan
 
 RECORDED = SLICE_SCANS / "pySliceBPM_00024_cont_2026-12-04-204009.h5"     # gap 0.30, passes every check
 SPEEDUP = 10
@@ -109,7 +109,7 @@ def free_but_other(names):
 
 
 @needs_scans
-def test_scan(ioc, tmp_path):
+def test_scan(ioc, tmp_path, monkeypatch):
     """A scan on the replay: accepted at once, its record complete, its features and J those of the recorded scan, the
     jaws sent to park and the event definition released, and one a dead kernel left named ours (5) released too."""
     ioc.mode("ok")
@@ -143,6 +143,10 @@ def test_scan(ioc, tmp_path):
     assert line in out["printed"] and f"{sum(per_shot['kept'])}/{expected['n_total']} shots" in line
     assert f"J {r['objective']['J']:.0f} um urad" in line and "retries 0" in line and "transmission" in line
     assert (tmp_path / r["h5"]).exists() and (tmp_path / out["path"]).with_suffix(".png").exists()
+    monkeypatch.setattr(session, "DATA", tmp_path)          # the monitor's sextupole page, from this scan's record
+    monkeypatch.setattr(monitor, "_newest_shots", {})
+    page = monitor.sextupole_page()
+    assert page._suptitle.get_text() == r["status"] and len(page.axes[2].collections) >= 3
 
 
 @needs_scans

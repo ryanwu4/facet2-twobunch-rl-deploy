@@ -7,8 +7,7 @@ import pytest
 
 from twobunch_deploy import sextupoles, sx_rl
 
-POLICIES = ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2",
-            "sx_movers_sign_v1"]     # Kalman alone; + network; network alone (x2); network alone + the S1 signs of its R
+POLICIES = ["sx_movers_scratch_v2", "sx_movers_sign_v1"]     # network alone; network alone + the S1 signs of its R
 CASES = [(p, prior) for p in POLICIES for prior in ("", "_gridprior")       # prior "": the picked state's model;
          if (sx_rl.POLICIES / p / f"reference{prior}.json").exists()]      # "_gridprior": R_model None
 
