@@ -6,6 +6,7 @@ are (conftest.py).
 """
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import h5py
@@ -437,3 +438,37 @@ def test_step(replay, tmp_path, monkeypatch):
     assert np.array_equal(saved["crops"], crops) and np.array_equal(saved["reference_shifts"], expected.reference.shifts)
     r.show()
     assert session.local(r.path).with_suffix(".png").stat().st_size > 0
+
+
+@needs_daq
+def test_step_switches(replay, tmp_path, monkeypatch):
+    """step() with acquire.TAGS "switches" on the soft IOC, which serves the toggler's writes during the DAQ step
+    (soft_ioc.TOGGLER): the step reads the switch tags, which drop nothing and put the off windows off; its reading is
+    read_step's on them; the readback tags are recorded beside them."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    monkeypatch.setattr(acquire, "TAGS", "switches")
+    data, frame_ids = daq(0, None)
+    crops = np.stack([pil_crop(frame) for frame in data])
+    readbacks = tcav_readbacks()
+    tags = acquire.tag(*np.array([readbacks.get(p, (np.nan, np.nan)) for p in frame_ids]).T)
+    background = session.Background(screen.pedestal(crops), "pedestal", {})
+
+    replay("step")
+    r = session.step(background, 1100.0, seconds=19, drop_s=2.0)
+    frames = r.record["per_frame"]
+    enable = [(u.timestamp, u.value) for u in r.updates if u.name == pvs.TCAV_ENABLE]
+    assert enable[1:] == [(frames["timestamp"][i], v) for i, v in ((7, 1), (42, 0), (70, 1), (102, 0), (127, 1))]
+    switches = acquire.switch_tags(frames["timestamp"], r.updates, acquire.ON_GUARD, acquire.OFF_GUARD)
+    assert r.record["tagging"]["asked"] == r.record["tagging"]["used"] == "switches"
+    assert frames["tag"] == frames["switch_tag"] == switches.tolist()
+    assert not any(frames["drop"]) and frames["readback_tag"] == tags.tolist()
+    assert frames["readback_drop"] == acquire.dropped(frame_ids, tags, 2.0).tolist()
+    where = {t: [i for i, s in enumerate(switches) if s == t] for t in ("+", "-", "off")}
+    assert all(70 < i < 102 for i in where["+"]) and all(7 < i < 42 or i > 127 for i in where["-"])
+    assert all(i < 7 or 42 < i < 70 or 102 < i < 127 for i in where["off"])
+    assert len(where["off"]) > 4 * list(tags).count("off")
+    expected = screen.read_step(crops, switches, np.zeros(len(switches), bool), background.image,
+                                screen.x_positions(31.22), 1100.0)
+    assert r.record["checks"] == expected.checks and r.record["valid"]
+    assert r.record["reading"]["spacing_um"] == 1e6 * expected.reading["spacing"]
+    assert r.record["tagging"]["readback"] == dict(Counter(tags)) and r.record["tags"] == dict(Counter(switches))

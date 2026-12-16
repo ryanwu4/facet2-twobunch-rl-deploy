@@ -10,6 +10,10 @@ detector on the standby pulse. So in an off window the readbacks stay near the o
 the next polarity, while the beam is unstreaked: in the DAQ runs, about 75% of the frames tagged neither, and 90-99%
 of those tagged off, are unstreaked. The off tag catches the amplitude dip at the trigger switch, a few frames per
 off window.
+
+Each frame is also tagged from the toggler's switches (switch_tags, 12-15): from its writes of the TCAV enable and phase
+setpoint, monitored during the capture, whoever runs it. These tag the whole off window off, its guards aside. TAGS
+chooses which tags a step reads; both are recorded.
 """
 from __future__ import annotations
 
@@ -26,9 +30,20 @@ PHASE_TOL = 1.0         # deg: + frames are within this of +90, - frames of -90
 OFF_DIP = 0.5           # MV: off frames are more than this below the mean amplitude of the + and - frames
 NEITHER_RUN = 5         # frames: a run of at least this many frames tagged neither ends a polarity window (dropped)
 SENTINEL = -10000.0     # an SCP readback's "no reading" (the LI12-14 subbooster and LI14 klystron PHAS, 11-05)
+# The guards of the tags from the toggler's switches (switch_tags), from the 12-03/04 steps (292 at 10 Hz, each switch
+# located by the 30 Hz phase readback leaving +-90 at the toggler's trigger change): the frames are streaked up to
+# 0.1 s before an off switch and 95% unstreaked from 0.1 s after it; unstreaked up to an on switch, then wildly
+# streaked for about 0.6 s and normally from 0.8 s on. An off window lasted 2.67 s (median), 26 frames, 4 of them
+# tagged off from the readbacks.
+ON_GUARD = 1.0          # s: a + or - frame counts from this long after its on switch
+OFF_GUARD = 0.15        # s: and until this long before the next switch; an off frame from this long after its off switch
+                        # until this long before the next
 # monitored with the TCAV readbacks during every capture: the L1 and L2 phase PVs, the bunch-length and
-# drift PVs and the beam PVs
-MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM]
+# drift PVs, the beam PVs and the toggler's (switch_tags)
+MONITORED = [*pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM, pvs.TCAV_ENABLE, pvs.TCAV_PHASE_SETPOINT]
+# The tags a step reads (12-15): "readback" (tag, with dropped), or "switches" (switch_tags) when the capture has them.
+# Set in the console's settings cell.
+TAGS = "readback"
 
 
 class Capture(NamedTuple):
@@ -37,16 +52,23 @@ class Capture(NamedTuple):
     updates: list           # every update of the TCAV readbacks and MONITORED during the capture (machine.Update)
     amplitude: np.ndarray   # each frame's TCAV amplitude (MV); nan if no update has its pulse (readback)
     phase: np.ndarray       # each frame's TCAV phase (deg); likewise
-    tags: np.ndarray        # each frame's tag (tag)
-    drop: np.ndarray        # True for the + and - frames less than drop_s after their polarity window began (dropped)
+    tags: np.ndarray        # each frame's tag as read: readback_tags or switch_tags (tagged_by)
+    drop: np.ndarray        # the frames dropped as read: readback_drop with the readback tags, none with the switch tags
+    readback_tags: np.ndarray       # each frame's tag from its readbacks (tag)
+    readback_drop: np.ndarray       # True for the + and - frames less than drop_s after their polarity window began
+                                    # (dropped)
+    switch_tags: np.ndarray | None  # each frame's tag from the toggler's switches (switch_tags); None without them
+    tagged_by: str                  # "readback" or "switches": which are in tags
     missing: tuple = ()      # the MONITORED PVs that didn't connect (left out: only the TCAV readbacks must answer)
 
 
 def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     """The camera readbacks, then every frame published during the next `seconds` with the TCAV readbacks of its
-    pulse; each frame tagged, and the frames to drop after each flip marked. The PVs in MONITORED are monitored
-    alongside (summarise); one that doesn't connect is left out and named in `missing` (12-02), as only the TCAV
-    readbacks are needed to read the step."""
+    pulse; each frame tagged from them, the frames to drop after each flip marked, and tagged from the toggler's
+    switches. The PVs in MONITORED are monitored alongside (summarise, switch_tags); one that doesn't connect is left
+    out and named in `missing` (12-02), as only the TCAV readbacks are needed to read the step. TAGS chooses the tags
+    in `tags` and `drop`: the switch tags drop nothing (their guards leave the settling out, so drop_s doesn't apply),
+    and a capture without them reads the readback tags, and says so."""
     camera = machine.camera_settings()
     tcav = [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]
     with machine.updates([*tcav, *MONITORED], required=tcav) as updates:
@@ -54,8 +76,14 @@ def capture(seconds: float, drop_s: float = 1.0) -> Capture:
     missing, updates = updates.missing, list(updates)
     amplitude, phase = (readback(frames, updates, name) for name in (pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE))
     tags = tag(amplitude, phase)
-    return Capture(camera, frames, updates, amplitude, phase, tags,
-                   dropped([f.pulse_id for f in frames], tags, drop_s), missing)
+    drop = dropped([f.pulse_id for f in frames], tags, drop_s)
+    switches = switch_tags([f.timestamp for f in frames], updates, ON_GUARD, OFF_GUARD)
+    if TAGS == "switches" and switches is not None:
+        return Capture(camera, frames, updates, amplitude, phase, switches, np.zeros(len(frames), bool), tags, drop,
+                       switches, "switches", missing)
+    if TAGS == "switches":
+        print("no switch tags (the TCAV enable or phase setpoint didn't answer): the readback tags are read")
+    return Capture(camera, frames, updates, amplitude, phase, tags, drop, tags, drop, switches, "readback", missing)
 
 
 def readback(frames: list, updates: list, name: str) -> np.ndarray:
@@ -138,3 +166,39 @@ def dropped(pulse_ids: list[int], tags: np.ndarray, drop_s: float) -> np.ndarray
         neither = 0
         drop[i] = t != "off" and (pulse_id - start) % PULSE_ID_PERIOD < drop_s * PULSES_PER_SECOND
     return drop
+
+
+def switch_tags(timestamps: list[float], updates: list, on_guard_s: float, off_guard_s: float) -> np.ndarray | None:
+    """Each frame's TCAV tag from the toggler's switches (12-15), at the frames' EPICS `timestamps`, from the updates of
+    the TCAV enable and phase setpoint monitored during the capture (setpoints carry no pulse ID of a shot):
+    - the switches are the enable's updates that change its value (1 on, 0 off); the first update is the value since
+      its timestamp, the time it last changed, which can be long before the capture;
+    - "+" and "-": enabled, from `on_guard_s` after the on switch until `off_guard_s` before the next switch, by the
+      sign of the phase setpoint in force at the frame (its last update at or before the frame);
+    - "off": disabled, from `off_guard_s` after the off switch until `off_guard_s` before the next switch;
+    - "neither": in a guard, enabled with the setpoint at 0, or before the enable's first update.
+    The capture's last window is guarded at its end only if its switch came before the monitoring stopped, just after
+    the last frame.
+    None if either PV has no update (not connected): the readback tags (tag) are then the only ones.
+
+    The togglers on srv01 write in different orders (12-15): the setpoint to the next polarity at the off switch and
+    again at the on switch (Ryan Loney's), 2 deg short at the off switch and in full at the on switch (jinseop's), or
+    0 at the off switch and the polarity just before the enable (nmmTools'). So the timing comes from the enable alone
+    and the polarity from the setpoint's sign at the frame. Nothing needs dropping: the on guard leaves the settling out.
+    """
+    enable = [(u.timestamp, u.value == 1) for u in updates if u.name == pvs.TCAV_ENABLE]
+    setpoint = [(u.timestamp, u.value) for u in updates if u.name == pvs.TCAV_PHASE_SETPOINT]
+    if not enable or not setpoint:
+        return None
+    switches = [s for i, s in enumerate(enable) if i == 0 or s[1] != enable[i - 1][1]]
+    tags = np.full(len(timestamps), "neither", dtype=object)
+    for i, t in enumerate(timestamps):
+        k = sum(start <= t for start, _ in switches) - 1            # the switch in force
+        if k < 0:
+            continue
+        start, on = switches[k]
+        end = switches[k + 1][0] if k + 1 < len(switches) else np.inf
+        if start + (on_guard_s if on else off_guard_s) <= t < end - off_guard_s:
+            phase = ([v for s, v in setpoint if s <= t] or [0.0])[-1]
+            tags[i] = "off" if not on else "+" if phase > 0 else "-" if phase < 0 else "neither"
+    return tags
