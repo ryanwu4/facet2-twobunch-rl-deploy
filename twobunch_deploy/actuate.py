@@ -49,6 +49,7 @@ L2_TOL = 0.01           # deg: each subbooster setpoint must move by the multikn
                         # read the setpoints the knob sets (on 11-06 its 0.3 deg staircase and the undo landed within
                         # 0.0002 deg), never a phase readback: ops trust those to a few tenths of a degree (12-01),
                         # which couldn't tell a 0.3 deg move from none
+READ_TRIES = 3          # a setpoint or readback read around a write, 2 s each (machine.get), before it gives up
 KNOB_TIMEOUT_S = 10.0   # the multiknob call
 KNOB_SETTLE_S = 5.0     # the subbooster setpoints reach the gateway about once a second: wait at most this long
 UNDO_PAUSE_S = 1.0      # between undo_all()'s writes, so the setpoints step back at a pace the feedbacks can follow
@@ -813,7 +814,7 @@ def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None 
                      proposal: int | None = None) -> dict:
     entry = _log({"kind": "strength", "delta": delta, "before": before, "target": target, "undo": undo,
                   "state": "pending", **({"proposal": proposal} if proposal is not None else {})})
-    bact0 = {m: machine.get(pvs.STRENGTHS[m][1]) for m in target}
+    bact0 = {m: _get(pvs.STRENGTHS[m][1]) for m in target}
     try:
         reply = trim_strengths({pvs.STRENGTHS[m][2]: v for m, v in target.items()})
     except Exception as e:              # a timeout or a refusal: the BDES say whether it trimmed
@@ -827,7 +828,7 @@ def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None 
         raise RuntimeError(f"strengths {'not applied' if unchanged else 'mismatch'}: BDES {after} after asking "
                            f"{target} (reply {reply}); disarmed")
     tol = {m: max(STRENGTH_TOL, STRENGTH_TOL_FRAC * abs(target[m] - before[m])) for m in target}
-    bact = _poll(lambda: {m: machine.get(pvs.STRENGTHS[m][1]) for m in target},
+    bact = _poll(lambda: {m: _get(pvs.STRENGTHS[m][1]) for m in target},
                  lambda now: all(abs(now[m] - bact0[m] - (target[m] - before[m])) <= tol[m] for m in target))
     arrived = all(abs(bact[m] - bact0[m] - (target[m] - before[m])) <= tol[m] for m in target)
     entry = _log({**entry, "reply": reply, "after": after, "bact": bact, "arrived": arrived, "state": "done"})
@@ -872,15 +873,15 @@ def _poll(read, ok, seconds: float | None = None) -> dict:
 def _read_kind(kind: str, keys: list) -> dict:
     """The current setpoints of some mover axes (mm) or strengths (BDES, kG), by axis or magnet."""
     if kind == "mover":
-        return {a: machine.get(pvs.MOVER_AXES[a][0]) for a in keys}
-    return {m: machine.get(pvs.STRENGTHS[m][0]) for m in keys}
+        return {a: _get(pvs.MOVER_AXES[a][0]) for a in keys}
+    return {m: _get(pvs.STRENGTHS[m][0]) for m in keys}
 
 
 def _pots(axes: list) -> dict:
     """Each axis's pot reading less its offset, mm: where the mover is, in setpoint terms. The offset is the pot minus
     the setpoint when the session armed (a slipped pot, 11-19, is then taken as it was), or POT_OFFSET_MM unarmed."""
     offsets = (_session or {}).get("pot_offsets") or POT_OFFSET_MM
-    return {a: machine.get(pvs.MOVER_AXES[a][1]) - offsets.get(a, 0.0) for a in axes}
+    return {a: _get(pvs.MOVER_AXES[a][1]) - offsets.get(a, 0.0) for a in axes}
 
 
 def _wait_pots(target: dict) -> dict:
@@ -952,7 +953,18 @@ def _net(kind: str) -> float | dict:
 
 
 def _read(names: list[str]) -> dict:
-    return {n: machine.get(n) for n in names}
+    return {n: _get(n) for n in names}
+
+
+def _get(name: str):
+    """machine.get(), tried READ_TRIES times if it times out. The reads around a write: one that didn't answer behind
+    a write left the write pending in the ledger, and every undo of that ledger then refused (12-15 rehearsal)."""
+    for attempt in range(READ_TRIES):
+        try:
+            return machine.get(name)
+        except TimeoutError:
+            if attempt == READ_TRIES - 1:
+                raise
 
 
 def _running(pid: int) -> bool:
