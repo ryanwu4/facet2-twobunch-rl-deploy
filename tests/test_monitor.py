@@ -114,7 +114,8 @@ def test_scan_views(monkeypatch):
     assert len(fig.axes) == 6 and "3 slice scans" in fig.axes[0].get_title() and "1 held" in fig.axes[0].get_title()
     assert fig.axes[4].lines[0].get_ydata()[-1] == pytest.approx(0.2)           # the movers' change from the first scan
     assert fig.axes[5].lines[0].get_ydata()[-1] == pytest.approx(300.0)
-    assert [name for name, _ in monitor._views(None, ("spacing",))] == ["the newest slice scan", "the scan history"]
+    assert [name for name, _ in monitor._views(None, ("spacing",))] == ["the newest slice scan", "the scan history",
+                                                                         "the return trials"]
     assert [name for name, _ in monitor._views("lps", ("spacing",))] == ["the newest step", "the trend"]
     monitor.live(every_s=0, iterations=1, save=False)
 
@@ -211,6 +212,36 @@ def test_running_trial_and_status(monkeypatch, tmp_path):
     advise._log({"run": "started", "schedule": [["A", 2], ["B", 2]], "armed": True, "minutes": None, "retries": 20})
     assert monitor.trials()[-1]["controller"] == "mbrl:lpsc_plain_s0"
     assert "running: slew mbrl:lpsc_plain_s0 on A" in monitor.status()
+
+
+def test_return_table(monkeypatch, capsys):
+    """Ryan 12-16: the sextupole return trials from their records, one row each, a blank line between blocks, each
+    method's totals; returns.csv in the shift's plots/ by save_finished; nothing printed by live()'s view without
+    any."""
+    view = dict(monitor._views("sextupoles", ("spacing",)))["the return trials"]
+    assert not view() and capsys.readouterr().out == ""
+    folder = session.folder("slice")
+    start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(minutes=10)
+    for i, (block, method, scans, within) in enumerate(((0, "measured", 3, True), (0, "mbrl", 5, False),
+                                                        (1, "mbrl", 2, True), (1, "measured", 4, True))):
+        trial = {"block": block, "method": method, "policy": "sx_movers_sign_v1" if method == "mbrl" else None,
+                 "detune": {"S1EL_y": 0.27, "S2EL_y": -0.28} if block == 0 else {"S1ER_x": 0.39, "S1EL_y": 0.3},
+                 "scans": scans, "within": within, "stop": "within tolerance" if within else "10 scans",
+                 "final_miss": 100.0 * (i + 1), "best_miss": 90.0 * (i + 1), "final_J": 1000.0 + i}
+        path = folder / f"return_trial_{start + datetime.timedelta(minutes=i):%Y%m%d_%H%M%S}.json"
+        path.write_text(json.dumps(trial))
+    (folder / f"return_trial_{start + datetime.timedelta(minutes=5):%Y%m%d_%H%M%S}.json").write_text("{")  # mid-write
+    rows = view()
+    out = capsys.readouterr().out
+    assert [(r["block"], r["method"], r["scans"], r["within"]) for r in rows] == [
+        (1, "measured", 3, True), (1, "mbrl", 5, False), (2, "mbrl", 2, True), (2, "measured", 4, True)]
+    assert rows[0]["detune"] == "S1EL_y +0.27, S2EL_y -0.28" and rows[1]["policy"] == "sx_movers_sign_v1"
+    assert "\n\n" in out and "(sx_movers_sign_v1)" in out
+    assert "measured: within 2 of 2, median scans 3.5, median last miss 250" in out
+    assert "mbrl: within 1 of 2, median scans 3.5, median last miss 250" in out
+    monitor.save_finished()
+    saved = (session.DATA / session.SHIFT / "plots" / "returns.csv").read_text().splitlines()
+    assert len(saved) == 5 and saved[0].startswith("time,block,detune,method,scans,within")
 
 
 def test_live_goes_on_past_a_failed_view(monkeypatch, capsys):

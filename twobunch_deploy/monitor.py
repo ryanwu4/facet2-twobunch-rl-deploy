@@ -18,6 +18,8 @@ the shift folders and the day folders of the records from before 12-06 (session.
   latest_step()      the newest step's figure (viz.step)
   latest_scan()      the newest slice scan's figure (as sextupoles.slice_measure saved it) under its status line
   scan_history(...)  the slice scans against time: slopes, offsets and J; the movers and strengths at each scan
+  return_table(...)  one row per sextupole return trial: block, detune, method, scans, within tolerance, misses, J;
+                     each method's totals
 
 A return trial is scored as the deploy simulation scored them: the mean spacing error over its proposals' readings,
 and the fraction of them within 10 um. A slew trial (12-17) is scored the same way per goal segment (the proposals
@@ -679,6 +681,54 @@ def scan_history(since=None):
     return fig
 
 
+def _trial_files(since: datetime.datetime) -> list[tuple[datetime.datetime, Path]]:
+    """The sextupole return trials saved at or after `since` (<shift>/slice/return_trial_<YYYYMMDD>_<HHMMSS>.json),
+    oldest first."""
+    out = [(datetime.datetime.strptime(f.stem.removeprefix("return_trial_"), "%Y%m%d_%H%M%S"), f)
+           for f in session.DATA.glob("*/slice/return_trial_*.json")]
+    return sorted(t for t in out if t[0] >= since)
+
+
+def return_table(since=None, path: Path | None = None, show: bool = True) -> list[dict]:
+    """One row per sextupole return trial (sextupoles.return_test; the last WINDOW_HOURS' by default, Ryan 12-16; a trial
+    that stopped early saves nothing, so isn't here): its block and detune, the method, the scans its correction took, whether it ended within tolerance, why it stopped,
+    its last scan's and its best point's miss (the weighted squared distance from the reference that the correction
+    minimises), the last scan's J and the policy that ran. Printed with each method's totals (unless not `show`);
+    written as CSV to `path` if given. Returns the rows."""
+    rows = []
+    for t, f in _trial_files(_since(since)):
+        try:
+            r = json.loads(f.read_text())
+        except (OSError, json.JSONDecodeError):            # being written just now
+            continue
+        rows.append({"time": f"{t:%m-%d %H:%M}", "block": r["block"] + 1,
+                     "detune": ", ".join(f"{a} {d:+.2f}" for a, d in r["detune"].items()), "method": r["method"],
+                     "scans": r["scans"], "within": bool(r["within"]), "final_miss": r["final_miss"],
+                     "best_miss": r["best_miss"], "final_J": r["final_J"], "policy": r.get("policy") or "",
+                     "stop": r["stop"]})
+    if path is not None:
+        with open(path, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["time"])
+            w.writeheader()
+            w.writerows(rows)
+    if not show:
+        return rows
+    print(f"{'time':11} {'blk':>3} {'detune (mm)':28} {'method':10} {'scans':>5} {'within':>6} {'last miss':>9} "
+          f"{'best miss':>9} {'J':>7}  stop")
+    for i, r in enumerate(rows):
+        if i and (r["block"], r["detune"]) != (rows[i - 1]["block"], rows[i - 1]["detune"]):
+            print()                                         # a new block
+        print(f"{r['time']:11} {r['block']:3d} {r['detune'][:28]:28} {r['method'][:10]:10} {r['scans']:5d} "
+              f"{'yes' if r['within'] else 'no':>6} {r['final_miss']:9.0f} {r['best_miss']:9.0f} {r['final_J']:7.0f}  "
+              f"{r['stop']}" + (f" ({r['policy']})" if r["policy"] else ""))
+    for method in dict.fromkeys(r["method"] for r in rows):
+        mine = [r for r in rows if r["method"] == method]
+        print(f"{method}: within {sum(r['within'] for r in mine)} of {len(mine)}, median scans "
+              f"{np.median([r['scans'] for r in mine]):.1f}, median last miss "
+              f"{np.median([r['final_miss'] for r in mine]):.0f}")
+    return rows
+
+
 # --- status and the live view -----------------------------------------------------------------------------------
 
 def status() -> str:
@@ -740,8 +790,8 @@ def status() -> str:
 
 def save_finished(since=None) -> list[Path]:
     """Saves each finished trial's figures (its convergence; a hold's or watch's series), each finished block's
-    comparison and the table (trials.csv) in the plots/ folder of the trial's shift, unless saved already. Returns the
-    files written."""
+    comparison and the tables (trials.csv, slews.csv; returns.csv, the sextupole return trials) in the plots/ folder of
+    the trial's shift, unless saved already. Returns the files written."""
     import matplotlib.pyplot as plt
 
     written = []
@@ -787,6 +837,11 @@ def save_finished(since=None) -> list[Path]:
         table(trial_list, path=folder / "trials.csv", show=False)
         if slew_blocks:
             slew_table(trial_list, path=folder / "slews.csv", show=False)
+    returns = _trial_files(_since(since))
+    if returns:                         # the sextupole return trials, in the newest one's shift
+        folder = returns[-1][1].parent.parent / "plots"
+        folder.mkdir(exist_ok=True)
+        return_table(since, path=folder / "returns.csv", show=False)
     return written
 
 
@@ -812,7 +867,8 @@ def _views(view: str | None, show) -> tuple:
         steps, scans = _step_files(_since("all")), _scan_files(_since("all"))
         view = "sextupoles" if scans and (not steps or scans[-1][0] > steps[-1][0]) else "lps"
     if view == "sextupoles":
-        return ("the newest slice scan", latest_scan), ("the scan history", scan_history)
+        return (("the newest slice scan", latest_scan), ("the scan history", scan_history),
+                ("the return trials", lambda: _trial_files(_since(None)) and return_table()))
     return ("the newest step", latest_step), ("the trend", lambda: _trend(show))
 
 
