@@ -187,7 +187,10 @@ MOVERS = {
 # movers; the L2 klystrons' amplitude and phase readbacks (SLC, the stations of E331's nonBSA_List_LINAC_L2KLYS but
 # LI14 4 and 5, which are drift PVs; a tripped or swapped klystron changes L2's gain and chirp, and on 11-27 12-7 read
 # -800 / -10000; LI12:KLYS:61:AMPL didn't answer); the laser's settings; the RF gun's cooling water; BC20's jaw
-# collimator. A PV that doesn't answer is recorded as None.
+# collimator; the beam rate and the BC20 energy feedback (12-17: both change for the sextupole block and back after
+# it). A PV that doesn't answer is recorded as None.
+BEAM_RATE = "EVNT:SYS1:1:BEAMRATE"
+BC20_FEEDBACK = "PHYS:SYS1:1:F2LFB_BC20E"
 L2_STATIONS = ([("LI11", s) for s in range(4, 9)] + [("LI12", s) for s in range(1, 9)]
                + [("LI13", s) for s in range(1, 9)] + [("LI14", s) for s in (1, 2, 3, 6)])
 SLOW = {
@@ -208,6 +211,8 @@ SLOW = {
     "WATR:IN10:1:RFG_SUP_TMP": "RF gun water supply, deg F",
     "COLL:LI20:2085:GETGAP": "BC20 jaw collimator gap, mm",
     "COLL:LI20:2085:GETCENTER": "BC20 jaw collimator centre, mm",
+    BEAM_RATE: "beam rate, Hz",
+    BC20_FEEDBACK: "BC20 energy feedback, 0 when off",
 }
 
 # The monitor notebook's plots (monitor.py, 12-02): which of the PVs each step records it draws over the session and
@@ -385,9 +390,8 @@ SLICE_SHOTS = {
     "PATT:SYS1:1:NSEC": "time stamp, nanoseconds",
 }
 HISTORY = {n: {name: f"{name}HST{n}" for name in [*SLICE_BPMS, *SLICE_SHOTS]} for n in EDEF_SLOTS}
-# Checked before each scan (Yiheng's preflight_check; the TCAV's amplitude is TCAV_AMPLITUDE)
-BEAM_RATE = "EVNT:SYS1:1:BEAMRATE"
-BC20_FEEDBACK = "PHYS:SYS1:1:F2LFB_BC20E"
+# Checked before each scan (Yiheng's preflight_check; the TCAV's amplitude is TCAV_AMPLITUDE): BEAM_RATE and
+# BC20_FEEDBACK, defined with SLOW
 # The BC20 sextupoles' supplies (S3EL and S3ER are two magnets each), named as in MAGNETS, and Q0D's
 SEXTUPOLES = {"S1EL": "LI20:LGPS:2145", "S2EL": "LI20:LGPS:2165", "S3EL": "LI20:LGPS:2195", "S3ER": "LI20:LGPS:2275",
               "S2ER": "LI20:LGPS:2335", "S1ER": "LI20:LGPS:2365"}
@@ -396,7 +400,8 @@ SEXTUPOLE_BACT = {name: f"{supply}:BACT" for name, supply in SEXTUPOLES.items()}
 Q0D = "LI20:LGPS:3141:BACT"             # in MAGNETS: the analysis's transport from BPM 3156 to 3218 needs it
 Q0D_BDES = "LI20:LGPS:3141:BDES"
 # Read once before each scan, never during it: the movers (MOVERS), the magnets (MAGNETS: Q0D, the final-focus quads
-# and correctors, the LI19 quads, the sextupoles' BACTs), L1's and L2's setpoints (SLICE_SETPOINTS), and these.
+# and correctors, the LI19 quads, the sextupoles' BACTs), L1's and L2's setpoints (SLICE_SETPOINTS), these, and one
+# value of each PV a step records (slicescan.read_slow).
 SLICE_SLOW = {
     Q0D_BDES: "Q0D supply setpoint, kG",
     **{SEXTUPOLE_BDES[name]: f"sextupole {name} supply setpoint" for name in SEXTUPOLES},     # answered 12-14

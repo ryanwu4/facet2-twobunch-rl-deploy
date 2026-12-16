@@ -429,6 +429,7 @@ def test_step(replay, tmp_path, monkeypatch):
                                           "nans": 0, "sentinels": 0}
     assert r.record["magnets"] == magnet_values()
     assert r.record["slow"] == SLOW_STAND_IN                      # read once, while the frames were processed
+    assert {pvs.BEAM_RATE, pvs.BC20_FEEDBACK} <= set(r.record["slow"])   # Ryan 12-16: both change on 12-17
     assert 0 <= r.record["timing_s"]["reads_after_reading"] < r.record["timing_s"]["reading"]
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
     assert r.path.startswith(f"{session.SHIFT}/steps/step_")                     # relative to DATA

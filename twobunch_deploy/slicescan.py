@@ -255,9 +255,15 @@ def precheck() -> dict:
 
 def read_slow() -> dict:
     """The slow PVs, read once before a scan and never during it: movers, magnets (Q0D among them), the sextupoles'
-    and Q0D's setpoints, L1 and L2 setpoints, the loss signal; {name: value, or None if it didn't answer}."""
-    names = [*pvs.MOVERS, *pvs.MAGNETS, *pvs.SLICE_SLOW, *pvs.SLICE_SETPOINTS, *pvs.SLICE_SLOW_LATER]
-    return {name: None if got is None else got["value"] for name, got in machine.describe(names).items()}
+    and Q0D's setpoints, L1 and L2 setpoints, the loss signal; and one value of each PV a step records, the movers'
+    rolls and their "setpoint OK" flags (Ryan 12-16: the calibration and return trials take no LPS reading, so this is
+    the machine's state then; the SLC ones among them are read here, outside the sweep). {name: value, or None if it
+    didn't answer}."""
+    names = [*pvs.MOVERS, *pvs.MAGNETS, *pvs.SLICE_SLOW, *pvs.SLICE_SETPOINTS, *pvs.SLICE_SLOW_LATER,
+             *pvs.SLOW, *pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM, *pvs.MOVER_ROLL.values(),
+             *pvs.MOVER_OK.values()]
+    got = machine.describe(list(dict.fromkeys(names)))
+    return {name: None if read is None else read["value"] for name, read in got.items()}
 
 
 def sweep(n: int, settings: dict) -> dict:
