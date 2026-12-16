@@ -25,6 +25,8 @@ In correct()'s loop, everything else stays: the verdicts, the revert to the best
 
 next_move() does the same from the correction so far, for callers that keep no proposer between scans; it returns the
 move {axis: mm} to add to where(), not a target.
+
+trained_on(name, cal) checks a policy trained on the night's calibration before it is used: see there.
 """
 from __future__ import annotations
 
@@ -172,3 +174,33 @@ def next_move(name: str, R_model, noise, target, steps: list, f, x, lo, hi, w=No
         else:
             p.observe(s[1], s[2], s[3])
     return dict(zip(p.axes, p.propose(f, x, lo, hi, w).tolist()))
+
+
+def trained_on(name: str, cal: dict) -> str:
+    """`name`, if that policy was trained on the calibration `cal` (on the night, 12-17: dayof_train.py in the sim's
+    folder, which stores the calibration's R as the policy's grid_prior.npz) and the corrections it was exported with
+    replay here to 1e-9 mm (this machine's numpy against the training host's). ValueError otherwise."""
+    folder = POLICIES / name
+    m = json.loads((folder / "policy.json").read_text())
+    with np.load(folder / "grid_prior.npz") as g:
+        R = g["R"]
+    if np.shape(cal["R"]) != R.shape or not np.allclose(cal["R"], R, rtol=0, atol=1e-9):
+        raise ValueError(f"{name} was not trained on this calibration (its own: {m.get('calibration')})")
+    worst = 0.0
+    for ep in json.loads((folder / "reference_gridprior.json").read_text())["episodes"]:
+        p = Proposer(name, ep["R_model"], ep["noise"])
+        for c in ep["calls"]:
+            a = {k: np.array(v) for k, v in c["args"].items()}
+            if c["call"] == "start":
+                p.start(a["f"], a["target"])
+            elif c["call"] == "again":
+                p.again()
+            elif c["call"] == "propose":
+                worst = max(worst, float(np.abs(p.propose(a["f"], a["x"], a["lo"], a["hi"]) - c["out"]).max()))
+            else:
+                p.observe(a["dx"], a["df"], bool(a["worse"]))
+    if not worst < 1e-9:
+        raise ValueError(f"{name}'s reference corrections replay here {worst:.1e} mm off: not the policy that was "
+                         "exported (the copy, or this machine's numpy)")
+    print(f"{name}: trained on this calibration; its reference corrections replay here ({worst:.0e} mm off at most)")
+    return name
