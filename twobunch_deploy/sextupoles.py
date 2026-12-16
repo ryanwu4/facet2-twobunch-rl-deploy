@@ -600,7 +600,8 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
                           to_best=False)                                                         # home is next
             approved.add(method)
             last = out["history"][-1]
-            trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,
+            trial = {"block": block, "method": method, "policy": policy,         # the policy that ran, or None
+                     "detune": detune, "order": order, "reference": reference,
                      "base_scans": [b.get("path") for b in bases[-2:]], "stop": out["stop"],
                      "within": out["within"], "scans": len(out["history"]), "final_miss": last["miss"],
                      "final_J": last["J"], "best_miss": out["best"]["miss"], "correction": out["path"]}

@@ -219,6 +219,9 @@ def test_return_test(sext, monkeypatch):
     more = sextupoles.return_test(beam, {"sign": ("sx_movers_sign_v1", R), "scratch": "sx_movers_scratch_v2"}, NOISE,
                                   blocks=1, seed=5)         # a policy given the response (its S1 signs), one by name
     assert {t["method"] for t in more} == {"sign", "scratch"} and all(t["scans"] >= 2 for t in more)
+    assert {(t["method"], t["policy"]) for t in more} == {("sign", "sx_movers_sign_v1"),
+                                                          ("scratch", "sx_movers_scratch_v2")}
+    assert all(t["policy"] is None for t in trials)                 # a response alone: no policy
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
 
 
