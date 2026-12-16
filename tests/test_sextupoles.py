@@ -19,6 +19,14 @@ TRUE = RNG.normal(0, 1, (len(sextupoles.FEATURES), len(pvs.MOVER_AXES))) * \
 NOISE = np.array([1.0] * 8 + [8.0] * 4)        # per scan: ~1 mm of slope, ~8 um / urad of offset
 
 
+@pytest.fixture(autouse=True)
+def no_return_pending():
+    """sextupoles._stopped is the kernel's: a test that leaves a stop would hold the next test's procedure."""
+    sextupoles._stopped.clear()
+    yield
+    sextupoles._stopped.clear()
+
+
 class Beam:
     """Features = f0 + TRUE (setpoints - start) + drift t + noise, with even / odd halves of half the noise each."""
 
@@ -70,6 +78,9 @@ def test_calibrate_recovers_the_response(sext):
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     s2 = actuate.state()["net"]["mover"]
     assert abs(s2.get("S2EL_x", 0) + s2.get("S2ER_x", 0)) < 1e-9
+    saved = json.loads(session.local(cal["path"]).read_text())     # as the console reloads it after a dead kernel
+    assert np.allclose(saved["R"], cal["R"]) and np.allclose(saved["noise"], cal["noise"])
+    assert saved["axes"] == cal["axes"]
 
 
 @needs_daq
@@ -140,6 +151,7 @@ def test_return_test(sext, monkeypatch):
     assert len(trials) == 4 and {t["method"] for t in trials} == {"measured", "model"}
     assert all(t["within"] or t["stop"].startswith("the noise floor") for t in trials), [t["stop"] for t in trials]
     assert trials[0]["detune"] == trials[1]["detune"] and trials[2]["detune"] == trials[3]["detune"]
+    assert all(t["best_miss"] > 0 for t in trials)          # the best point's miss beside the last scan's
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     first_trials = [t for t in trials if t["block"] == 0]
     assert len(asked) >= 2 and len(asked) <= sum(t["scans"] for t in first_trials)
@@ -174,6 +186,13 @@ def test_strength_test_restores_and_fits(sext, monkeypatch):
     test = sextupoles.strength_test(beam, lps, step=150.0)
     assert np.abs(np.array(test["R"]) - S).max() < 0.02
     assert test["lps_spacing_um_per_kG"]["S2EL"] == pytest.approx(0.02, abs=1e-6)
+    for m in magnets:
+        assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
+    # the console's end cell (12-15): straight back to the arm point, whatever the history; no write when already there
+    back = lambda: sextupoles.strengths_to(dict.fromkeys(actuate.state()["net"].get("strength", {}), 0.0))   # noqa: E731
+    assert back() == []
+    sextupoles.strengths_to({"S1EL": 300.0, "S2ER": -150.0})
+    assert len(back()) == 2                             # 300 kG at 150 a write, not the 2 writes replayed one by one
     for m in magnets:
         assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
 
@@ -255,6 +274,13 @@ def test_calibration_resumes_after_a_hold(sext):
     with pytest.raises(RuntimeError, match="scan held"):
         sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
     assert any(abs(v) > 0.1 for v in actuate.state()["net"]["mover"].values())      # where it stopped
+    go_to = sextupoles.go_to
+    sextupoles.go_to = lambda x: (_ for _ in ()).throw(actuate.NotArrived("a pot didn't follow"))
+    try:
+        with pytest.raises(actuate.NotArrived):         # a return that fails keeps its entry: back() can be called again
+            sextupoles.back()
+    finally:
+        sextupoles.go_to = go_to
     sextupoles.back()
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     with pytest.raises(RuntimeError, match="no procedure"):
@@ -263,6 +289,123 @@ def test_calibration_resumes_after_a_hold(sext):
     cal = sextupoles.calibrate(flaky, resume=str(progress))
     assert len(cal["scans"]) == 2 + 8 + 1 + 2
     assert np.abs(np.array(cal["R"]) - true_axes()).max() < 4 * np.array(cal["se"]).max() + 1e-9
+    actuate.disarm()                                    # another session: its arm point is another origin
+    time.sleep(1.1)
+    actuate.arm("test", movers=True, lps=False)
+    with pytest.raises(RuntimeError, match="can't go on in this one"):
+        sextupoles.calibrate(flaky, resume=str(progress))
+    assert actuate.state()["net"].get("mover", {}) == {}
+
+
+@needs_daq
+def test_a_stop_holds_the_next_procedure(sext):
+    """12-15 review: a stopped procedure holds every other until back() or stay(), except a calibration going on from
+    its file; a finished correction stays at its result, and a stopped one returns to its own start, not to the
+    calibration's."""
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+    beam = Beam(-R[:, 4] * 0.3, actuate.mover_setpoints())          # S2EL_y detuned by 0.3
+    calls, fail = {"n": 0}, {6}
+
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] in fail:
+            raise RuntimeError("scan held")
+        return beam()
+
+    def movers():
+        return np.array(list(actuate.mover_setpoints().values()))
+
+    with pytest.raises(RuntimeError, match="scan held"):
+        sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
+    stopped = movers()
+    with pytest.raises(RuntimeError, match="the calibration stopped early"):
+        sextupoles.correct(flaky, R, NOISE, approve=False)
+    assert np.allclose(movers(), stopped)                           # refused before any scan or write
+    progress = sorted((session.DATA / session.SHIFT / "slice").glob("calibration_progress_*.json"))[-1]
+    sextupoles.calibrate(flaky, resume=str(progress))               # takes over its own stop: no back() needed
+    assert not sextupoles._stopped
+    out = sextupoles.correct(flaky, R, NOISE, approve=False)
+    corrected = movers()
+    assert out["within"] or out["stop"].startswith("the noise floor"), out["stop"]
+    assert sextupoles.where()["S2EL_y"] == pytest.approx(0.3, abs=0.08)
+    for end in (sextupoles.back, sextupoles.stay):
+        fail.add(calls["n"] + 2)                                    # the scan after the first move
+        with pytest.raises(RuntimeError, match="scan held"):
+            sextupoles.correct(flaky, R, NOISE, target={sextupoles.FEATURES[0]: 40.0}, approve=False)
+        moved = movers()
+        assert np.abs(moved - corrected).max() > 0.01
+        end()
+        assert np.allclose(movers(), corrected if end is sextupoles.back else moved, atol=1e-6)
+        with pytest.raises(RuntimeError, match="no procedure stopped early"):
+            sextupoles.back()
+
+
+@needs_daq
+def test_back_in_another_session_is_refused(sext, monkeypatch):
+    """12-15 review: a stop that disarms (a refused trim, a setpoint changed by someone else). back() is counted from
+    the stopped session's arm point: disarmed, or armed again, it is refused with the undo_all() that reverses that
+    session's writes, and keeps its entry until stay()."""
+    actuate.arm("test", strengths=True, lps=False)
+    ledger = actuate.state()["ledger"]
+    magnets = list(pvs.STRENGTHS)
+    start = {m: machine.get(pvs.STRENGTHS[m][0]) for m in magnets}
+    calls = {"n": 0}
+
+    def beam():
+        calls["n"] += 1
+        if calls["n"] == 3:                                         # at the first design setting
+            actuate.disarm()
+            raise RuntimeError("disarmed")
+        return {"features": {}, "sdelta": {"wit": 0.002, "dri": 0.004}, "J": 0.0}
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    with pytest.raises(RuntimeError, match="disarmed"):
+        sextupoles.strength_test(beam, step=150.0)
+    with pytest.raises(RuntimeError, match="undo_all"):             # disarmed
+        sextupoles.back()
+    time.sleep(1.1)
+    actuate.arm("test", strengths=True, lps=False)
+    with pytest.raises(RuntimeError, match=r"kinds=\('strength',\)"):  # armed again: still that session's return
+        sextupoles.back()
+    with pytest.raises(RuntimeError, match="the strength test stopped early"):
+        sextupoles.strength_test(beam, step=150.0)
+    assert all(abs(machine.get(pvs.STRENGTHS[m][0]) - start[m]) == pytest.approx(150.0, abs=1e-3) for m in magnets)
+    assert len(actuate.undo_all(ledger, kinds=("strength",))) == 1
+    for m in magnets:
+        assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
+    sextupoles.stay()
+    with pytest.raises(RuntimeError, match="no procedure stopped early"):
+        sextupoles.back()
+
+
+@needs_daq
+def test_correct_ends_at_its_best_point(sext, monkeypatch):
+    """Ryan 12-15: a correction that stops on a point no two scans judged ends at its best point. Here the second
+    move's scan is higher than the first's by less than the noise allows to call worse, and the scan limit ends it:
+    closed loop it goes back to the first move's point; asked and declined, it stays."""
+    actuate.arm("test", movers=True, lps=False)
+    R = true_axes()
+
+    def scripted(levels):
+        levels = iter(levels)
+
+        def scan():
+            f = np.full(len(sextupoles.FEATURES), next(levels))
+            return {"features": dict(zip(sextupoles.FEATURES, f)), "sdelta": {"wit": 0.002, "dri": 0.004},
+                    "J": float(np.sum(f ** 2)), "path": None}
+        return scan
+
+    out = sextupoles.correct(scripted([30.0, 10.0, 10.3]), R, np.ones(len(sextupoles.FEATURES)), approve=False,
+                             max_scans=3)
+    assert out["stop"] == "the scan limit" and out["best"]["miss"] < out["history"][-1]["miss"]
+    assert out["history"][-1]["x"] != out["history"][1]["x"]        # the second move went somewhere else
+    assert sextupoles.where() == pytest.approx(out["history"][1]["x"], abs=1e-6)
+    assert out["end"] == pytest.approx(out["best"]["x"], abs=1e-6)
+    answers = iter(["y", "y", "n"])                                 # the two moves, then not back to the best point
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    out = sextupoles.correct(scripted([30.0, 10.0, 10.3]), R, np.ones(len(sextupoles.FEATURES)), max_scans=3)
+    assert out["end"] == pytest.approx(out["history"][-1]["x"], abs=1e-6)
 
 
 def test_strength_design_is_free_of_two_magnet_aliasing():
@@ -319,13 +462,23 @@ def test_lps_reader(monkeypatch):
     monkeypatch.setattr(machine, "get", lambda name: tcav[0])
     good = type("R", (), {"record": {"reading": {"spacing_um": 150.0, "drive_sigma_z_um": 30.0}}, "path": "p"})
     bad = type("R", (), {"record": {"reading": None}, "path": "q"})
-    queue = iter([bad, good, bad, bad])
-    monkeypatch.setattr(advise, "step", lambda *a, **k: steps.append(1) or next(queue))
+    queue = iter([bad, good, bad, bad, session.NoFrames("no frames"), good])
+
+    def step(*a, **k):
+        steps.append(1)
+        r = next(queue)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(advise, "step", step)
     monkeypatch.setattr(advise, "values", lambda r: r.record["reading"])
     read = sextupoles.lps_reader(None, 1.0, tries=2)
     assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
     assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
     assert read() is None and len(steps) == 4 and tcav[0] == 0.0
+    answers = iter([20.0, 0.0])
+    assert read()["path"] == "p" and len(steps) == 6 and tcav[0] == 0.0      # a step with no frames: another, not a stop
 
 
 @needs_daq

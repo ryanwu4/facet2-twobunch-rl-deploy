@@ -135,31 +135,58 @@ def verdict(scans: list, target: np.ndarray, noise: np.ndarray, weight: np.ndarr
     return "move"
 
 
-_stopped: list = []      # the procedure that stopped early and how to return to its start, for back()
+_stopped: list = []      # the procedure that stopped early, for back(): (name, how to return to its start, its
+                         # session's ledger, the kinds of its writes)
 
 
 @contextlib.contextmanager
-def _returning(name: str, restore):
-    """Run a procedure's moves. At its normal end, restore() (back to where it started). If it stops early (a scan
-    held, a write refused, Ctrl-C), nothing more is written: the movers and strengths stay where they are, and back()
-    returns to the start when you call it (Ryan 12-14: as undo_all(), your call)."""
+def _returning(name: str, restore, kinds: tuple, at_end: bool = True, resumed: bool = False):
+    """Run a procedure's moves. At its normal end, restore() (back to where it started; not with `at_end` False: a
+    correction stays at its result). If it stops early (a scan held, a write refused, Ctrl-C), nothing more is written:
+    the movers and strengths stay where they are, and back() returns to the start when you call it (Ryan 12-14: as
+    undo_all(), your call). Until then no procedure starts (its start would be the stopped point, and a later back()
+    would return past it; 12-15 review): back() first, or stay(). A calibration going on from its file (`resumed`)
+    takes over its own stop. `kinds`: the kinds of write the procedure makes, for back()'s message."""
+    if _stopped and not (resumed and _stopped[-1][0] == name):
+        raise RuntimeError(f"{_stopped[-1][0]} stopped early and the movers and strengths are still where it stopped: "
+                           "sextupoles.back() returns to its start, sextupoles.stay() goes on from here")
+    _stopped.clear()
+    ledger = actuate.state().get("ledger")          # read now: a stop that disarms leaves no session to ask
     try:
         yield
     except BaseException:
-        _stopped[:] = [(name, restore)]
+        _stopped[:] = [(name, restore, ledger, kinds)]
         print(f"{name} stopped: nothing more written, the movers and strengths stay where they are. "
               "sextupoles.back() returns to where it started")
         raise
-    restore()
+    if at_end:
+        restore()
 
 
 def back() -> None:
-    """Return to where the procedure that last stopped early started. Needs the session still armed."""
+    """Return to where the procedure that last stopped early started. Needs the session it ran in still armed: the
+    return is counted from that session's arm point, so after a disarm it is refused, with what to run in its place."""
     if not _stopped:
         raise RuntimeError("no procedure stopped early since the last back()")
-    name, restore = _stopped.pop()
+    name, restore, ledger, kinds = _stopped[-1]
+    if actuate.state().get("ledger") != ledger:
+        raise RuntimeError(
+            f"{name} ran in the session of {ledger}, which is no longer armed, and its return is counted from that "
+            f"session's arm point. Arm, then actuate.undo_all({ledger!r}, kinds={kinds!r}) reverses that session's "
+            "writes of those kinds, back to its arm point: for the movers that undoes its corrections too, and needs "
+            "the limits section 9 arms with. Then, or to leave everything where it is: sextupoles.stay()")
     restore()
+    _stopped.clear()                # only once it is back: a return that fails part way can be called again
     print(f"back where {name} started")
+
+
+def stay() -> None:
+    """Go on from where the procedure that stopped early left the movers and strengths: back() no longer returns to
+    its start, and the next procedure starts from here."""
+    if not _stopped:
+        raise RuntimeError("no procedure stopped early since the last back()")
+    print(f"staying where {_stopped[-1][0]} stopped")
+    _stopped.clear()
 
 
 def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: int = 4,
@@ -170,12 +197,17 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     full step kept), and the shift is undone with the rest. Fits each feature as intercept + R x + drift t over all
     scans. Needs a session armed with movers. Returns and saves the calibration.
 
-    The scans are saved as they come (slice/calibration_progress_<time>.json). However it stops (a scan held, a write
-    refused, Ctrl-C), it goes back to its start if still armed, and says how to go on: calibrate(measure,
-    resume=<that file>) continues with the next scan, the earlier ones kept."""
+    The scans are saved as they come (slice/calibration_progress_<time>.json). If it stops early (a scan held, a write
+    refused, Ctrl-C), nothing more is written: the movers stay at the point it stopped at (back() returns to its
+    start), and it says how to go on: calibrate(measure, resume=<that file>) continues with the next scan, the earlier
+    ones kept."""
     if resume is not None:
         progress = json.loads(session.local(resume).read_text())
-        return _calibrate(measure, progress, session.local(resume))
+        if progress.get("ledger") != actuate.state().get("ledger"):
+            raise RuntimeError(f"{resume} is a calibration of the session of {progress.get('ledger')}: its points are "
+                               "counted from that session's arm point, so it can't go on in this one. A new "
+                               "calibration (its scans stay in that file)")
+        return _calibrate(measure, progress, session.local(resume), resumed=True)
     axes = axes or list(AXES)                       # an axis left out (its write test failed) isn't moved or fitted
     steps = {a: h for a, h in {**STEPS, **(steps or {})}.items() if a in axes}
     limit = limit_mm if limit_mm is not None else actuate.state()["write"]["mover"]["absolute"]
@@ -214,25 +246,25 @@ def calibrate(measure, steps: dict | None = None, runs: int = 16, base_every: in
     points = [(kind, {a: centre[a] + (0.0 if row is None else float(row[j] * steps[a])) for j, a in enumerate(axes)})
               for kind, row in points]
     progress = {"start": start, "centre": centre, "steps": steps, "runs": runs, "points": points, "rows": [],
-                "t0": time.time(), "axes": axes}
+                "t0": time.time(), "axes": axes, "ledger": actuate.state()["ledger"]}
     return _calibrate(measure, progress, session.new_path("slice", "calibration_progress", ".json"))
 
 
-def _calibrate(measure, progress: dict, path) -> dict:
+def _calibrate(measure, progress: dict, path, resumed: bool = False) -> dict:
     """calibrate()'s scans from the first not yet taken, the progress saved after each; then the fit."""
     rows, points = progress["rows"], progress["points"]
-    try:
-        with _returning("the calibration", lambda: go_to(progress["start"])):
+    with _returning("the calibration", lambda: go_to(progress["start"]), ("mover",), resumed=resumed):
+        try:
             for n, (kind, x) in enumerate(points[len(rows):], len(rows) + 1):
                 go_to(x)
                 m = measure()
                 rows.append({"kind": kind, "t": time.time() - progress["t0"], "x": x, **m})
                 path.write_text(json.dumps(progress, default=float))
                 print(f"  {n}/{len(points)} {kind}: J {m['J']:.0f}")
-    except BaseException:
-        print(f"calibration stopped after {len(rows)} of {len(points)} scans; to go on: calibrate(measure, "
-              f"resume={session.relative(path)!r})")
-        raise
+        except BaseException:
+            print(f"calibration stopped after {len(rows)} of {len(points)} scans; to go on: calibrate(measure, "
+                  f"resume={session.relative(path)!r})")
+            raise
     cal = fit(rows, progress.get("axes", list(AXES)), progress["centre"])
     cal.update(start=progress["start"], centre=progress["centre"], steps=progress["steps"], runs=progress["runs"])
     cal["path"] = str(session.save_record("slice", "calibration", cal))
@@ -304,7 +336,7 @@ def broyden(R: np.ndarray, dx: np.ndarray, df: np.ndarray) -> np.ndarray:
 
 def correct(measure, R, noise, target: dict | None = None, approve: bool = True, gain: float = 1.0,
             max_scans: int = MAX_SCANS, axes: list[str] | None = None, target_scans: int | None = None,
-            proposer: str | None = None) -> dict:
+            proposer: str | None = None, to_best: bool = True) -> dict:
     """Drive the features to `target` ({feature: value}; default 0 for all, exact; `target_scans`: the number of scans
     it is the mean of, so its own noise counts) with the response R (features x axes, per mm) and per-feature scan
     noise. After each scan, verdict() on the scans at the present point: "within" ends it once the mean of two scans is
@@ -312,7 +344,10 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
     (no move), and ends it if the two still sit at the noise floor; "move" solves from the mean within the session's
     limits and one write per axis, moves (each move asked y/N first if `approve`), and updates R by Broyden. A move
     that made the weighted miss worse than its noise allows goes back to the best point (no scan: its value is known)
-    and damps the next. It also stops at `max_scans`. Returns the history, also saved.
+    and damps the next. It also stops at `max_scans`. Unless two scans judged the point it ended at (within, or at the
+    noise floor), it ends at its best point (`to_best`, Ryan 12-15: one more move, asked y/N if `approve`, no scan).
+    Returns the history, the best point and where it ended, also saved. If it stops early (a scan held, a write
+    refused, Ctrl-C) the movers stay where they are, and back() returns to where it started.
 
     `proposer` (12-17): a policy in policies/ (sx_rl.Proposer) makes each move in place of the least squares and Broyden
     update, starting from R (None: its own prior); everything else is as above. It moves its own axes, those not in
@@ -348,67 +383,74 @@ def correct(measure, R, noise, target: dict | None = None, approve: bool = True,
         print(f"{note}: miss {miss:.0f}, J {m['J']:.0f}, inside {int(inside.sum())}/{len(FEATURES)}")
         return f, w, miss
 
-    f, w, miss = scan("start")
-    if p is not None:
-        p.start(f, tgt)
-    here = [f]                                      # the scans at the present point, since the last move
-    best, done, stop = (miss, where(), f), False, "the scan limit"
-    while len(history) < max_scans:
-        v = verdict(here, tgt, noise, w, target_scans)
-        if v != "move" and len(here) < 2:           # one scan isn't enough to stop on: another at the same point
-            f2, w, _ = scan("again")
-            here.append(f2)
-            if p is not None:
-                p.again(f2)
-            continue
-        if v == "within":
-            done, stop = True, f"within tolerance (mean of {len(here)} scans)"
-            break
-        if v == "floor":
-            stop = f"the noise floor (mean of {len(here)} scans): another move would chase noise"
-            break
-        f = np.mean(here, axis=0)
-        x = np.array([where()[a] for a in axes])
-        if p is None:
-            dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], lam)
-        else:
-            lo, hi = _bounds(axes, limits)
-            lo[held], hi[held] = x[held], x[held]
-            dx, R = gain * p.propose(f, x, lo, hi, w), p.R
-        if getattr(p, "base", None) != "none" and np.all(np.abs(R @ dx) < noise):   # not a network alone: its R
-            stop = "the noise floor: the next move would change no feature by more than its noise"    # is a fixed prior
-            break
-        if np.max(np.abs(dx)) < 1e-3:
-            stop = "the solver moves nothing (limits or damping)"
-            break
-        print("move: " + ", ".join(f"{a} {d:+.3f}" for a, d in zip(axes, dx) if abs(d) >= 1e-4) + " mm")
-        if approve and input("apply? y/N ").strip().lower() != "y":
-            stop = "declined"
-            break
-        go_to({a: x[i] + dx[i] for i, a in enumerate(axes)})
-        f_new, w, miss_new = scan(f"move {len(history)}")
-        noise_miss = float(np.sqrt(4 * np.sum((w * (f - tgt) * w * noise) ** 2) + 2 * np.sum((w * noise) ** 4)))
-        worse = miss_new > best[0] + 2 * noise_miss
-        if p is None:
-            R = broyden(R, dx, f_new - f)
-        else:
-            p.observe(dx, f_new - f, worse)
-            R = p.R
-        if worse:
-            print(f"worse ({miss_new:.0f} after {best[0]:.0f}): back to the best point")
-            go_to(best[1])
-            here, lam = [best[2]], 4 * lam
-        else:
-            here, lam = [f_new], max(lam / 3, 1e-4)
-            if miss_new < best[0]:
-                best = (miss_new, where(), f_new)
-    print(f"stopped: {stop}")
+    start = where()
+    with _returning("the correction", lambda: go_to(start), ("mover",), at_end=False):
+        f, w, miss = scan("start")
+        if p is not None:
+            p.start(f, tgt)
+        here = [f]                                      # the scans at the present point, since the last move
+        best, done, judged, stop = (miss, where(), f), False, False, "the scan limit"
+        while len(history) < max_scans:
+            v = verdict(here, tgt, noise, w, target_scans)
+            if v != "move" and len(here) < 2:           # one scan isn't enough to stop on: another at the same point
+                f2, w, _ = scan("again")
+                here.append(f2)
+                if p is not None:
+                    p.again(f2)
+                continue
+            if v == "within":
+                done, judged, stop = True, True, f"within tolerance (mean of {len(here)} scans)"
+                break
+            if v == "floor":
+                judged, stop = True, f"the noise floor (mean of {len(here)} scans): another move would chase noise"
+                break
+            f = np.mean(here, axis=0)
+            x = np.array([where()[a] for a in axes])
+            if p is None:
+                dx = gain * solve(R, f, tgt, w, x, lo, hi, limits["step"], lam)
+            else:
+                lo, hi = _bounds(axes, limits)
+                lo[held], hi[held] = x[held], x[held]
+                dx, R = gain * p.propose(f, x, lo, hi, w), p.R
+            if getattr(p, "base", None) != "none" and np.all(np.abs(R @ dx) < noise):   # not a network alone: its R
+                stop = "the noise floor: the next move would change no feature by more than its noise"    # is a prior
+                break
+            if np.max(np.abs(dx)) < 1e-3:
+                stop = "the solver moves nothing (limits or damping)"
+                break
+            print("move: " + ", ".join(f"{a} {d:+.3f}" for a, d in zip(axes, dx) if abs(d) >= 1e-4) + " mm")
+            if approve and input("apply? y/N ").strip().lower() != "y":
+                stop = "declined"
+                break
+            go_to({a: x[i] + dx[i] for i, a in enumerate(axes)})
+            f_new, w, miss_new = scan(f"move {len(history)}")
+            noise_miss = float(np.sqrt(4 * np.sum((w * (f - tgt) * w * noise) ** 2) + 2 * np.sum((w * noise) ** 4)))
+            worse = miss_new > best[0] + 2 * noise_miss
+            if p is None:
+                R = broyden(R, dx, f_new - f)
+            else:
+                p.observe(dx, f_new - f, worse)
+                R = p.R
+            if worse:
+                print(f"worse ({miss_new:.0f} after {best[0]:.0f}): back to the best point")
+                go_to(best[1])
+                here, lam = [best[2]], 4 * lam
+            else:
+                here, lam = [f_new], max(lam / 3, 1e-4)
+                if miss_new < best[0]:
+                    best = (miss_new, where(), f_new)
+        print(f"stopped: {stop}")
+        end = where()
+        if to_best and not judged and any(abs(end[a] - best[1][a]) > 1e-6 for a in end):
+            print(f"the best point's scan had miss {best[0]:.0f}, the last scan {history[-1]['miss']:.0f}")
+            if not approve or input("back to the best point? y/N ").strip().lower() == "y":
+                go_to(best[1])
     if p is not None:
         R = p.R
     tol = tolerance(noise, 2, target_scans)
     out = {"target": dict(zip(FEATURES, tgt.tolist())), "tolerance": dict(zip(FEATURES, tol.tolist())),
-           "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "R_after": R.tolist(),
-           "history": history}
+           "within": done, "stop": stop, "best": {"miss": best[0], "x": best[1]}, "end": where(),
+           "R_after": R.tolist(), "history": history}
     out["path"] = str(session.save_record("slice", "correction", out))
     return out
 
@@ -440,13 +482,13 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
     every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
     first trial if `approve_first`); back to where it started. A trial's score is its scans to within tolerance (or its
-    stop), its final miss and J. Returns the trials, each also saved. However it stops, it goes back to where it
-    started if still armed."""
+    stop), its last scan's miss and J, and its best point's miss. Returns the trials, each also saved. If it stops
+    early, nothing more is written: the movers stay where they are, and back() returns to where it started."""
     rng = np.random.default_rng(seed)
     home = where()                                      # every trial starts and ends here
-    bases = [measure()]
     approved, trials = set(), []
-    with _returning("the return test", lambda: go_to(home)):
+    with _returning("the return test", lambda: go_to(home), ("mover",)):
+        bases = [measure()]
         _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first,
                 axes or list(AXES))
     return trials
@@ -477,13 +519,13 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             given = methods[method]                 # a response, or the name of a policy in policies/ (sx_rl)
             out = correct(measure, None if isinstance(given, str) else given, noise, target=reference,
                           target_scans=2, approve=approve_first and method not in approved, axes=axes,
-                          proposer=given if isinstance(given, str) else None)
+                          proposer=given if isinstance(given, str) else None, to_best=False)     # home is next
             approved.add(method)
             last = out["history"][-1]
             trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,
                      "base_scans": [b.get("path") for b in bases[-2:]], "stop": out["stop"],
                      "within": out["within"], "scans": len(out["history"]), "final_miss": last["miss"],
-                     "final_J": last["J"], "correction": out["path"]}
+                     "final_J": last["J"], "best_miss": out["best"]["miss"], "correction": out["path"]}
             trial["path"] = str(session.save_record("slice", "return_trial", trial))
             trials.append(trial)
             print(f"  {method}: {trial['scans']} scans, {out['stop']}")
@@ -525,7 +567,7 @@ def strength_test(measure, read_lps=None, step: float = STRENGTH_STEP, base_ever
         raise RuntimeError("strength test declined")
     rows, t0 = [], time.time()
     progress = session.new_path("slice", "strength_test_progress", ".json")     # the rows so far, if it stops early
-    with _returning("the strength test", lambda: strengths_to({m: 0.0 for m in magnets})):
+    with _returning("the strength test", lambda: strengths_to({m: 0.0 for m in magnets}), ("strength",)):
         for n, (kind, row) in enumerate(points, 1):
             x = {m: 0.0 if row is None else float(row[j] * step) for j, m in enumerate(magnets)}
             strengths_to(x)
@@ -616,7 +658,7 @@ def coupling_pairs(measure, read_lps, h_mm: float = 0.2, l1_deg: float = 1.0,
         if "L1" in actuate.state()["write"]:
             _l1_to(0.0, base)
 
-    with _returning("the coupling pairs", restore):
+    with _returning("the coupling pairs", restore, ("mover", "L1")):
         _pairs(measure, read_lps, pairs, out, base)
     out["path"] = str(session.save_record("slice", "coupling_pairs", out))
     return out
@@ -711,7 +753,11 @@ def lps_reader(background, streak_um_per_deg: float, seconds: float = 30, cut_po
         tcav(True)
         try:
             for _ in range(tries):
-                r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                try:
+                    r = advise.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
+                except advise.ACQUISITION_ERRORS as err:        # no frames, a readback that didn't answer: as in
+                    print(f"LPS step failed ({err}): another step")     # advise.run(), no reading, another step
+                    continue
                 if advise.values(r) is not None:
                     return {**r.record["reading"], "path": r.path}
                 print("LPS reading not valid: another step")
