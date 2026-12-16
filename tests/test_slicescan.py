@@ -125,6 +125,10 @@ def test_scan(ioc, tmp_path):
                       "status", "h5", "per_shot", "jaw_log", "sweep", "end_readbacks", "code_sha256"}
     assert r["settings"] == slicescan.SETTINGS and r["code_sha256"] == session.code_sha256()
     assert r["slow"]["BPMS:LI20:2147:TMIT57"] is None and r["slow"][next(iter(pvs.MOVERS))] == 0.0
+    snapshot = [*pvs.SLOW, *pvs.L1, *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM, *pvs.MOVER_ROLL.values(),
+                *pvs.MOVER_OK.values()]                     # Ryan 12-16: the machine's state, read once before the scan
+    assert all(r["slow"][name] is not None for name in snapshot)
+    assert r["slow"][pvs.BEAM_RATE] == 5.0 and r["slow"][pvs.BC20_FEEDBACK] == 0.0
     expected = recorded()
     per_shot = r["per_shot"]
     assert set(per_shot) == {*slicebpm.COLUMNS, *pvs.SLICE_SHOTS, "jaw_left", "jaw_right", "kept"}
