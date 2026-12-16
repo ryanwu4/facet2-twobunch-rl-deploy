@@ -145,7 +145,7 @@ def test_return_test(sext, monkeypatch):
 
 
 @needs_daq
-def test_strength_test_restores_and_fits(sext):
+def test_strength_test_restores_and_fits(sext, monkeypatch):
     """The strength test on the soft IOC's supplies (the stand-in magnet service): 8 design settings + base scans, the
     fitted strength response equals the simulated one, LPS readings fitted, and the strengths restored at the end."""
     actuate.arm("test", strengths=True, lps=False)
@@ -166,6 +166,10 @@ def test_strength_test_restores_and_fits(sext):
         return {"spacing_um": 150 + 0.02 * net.get("S2EL", 0.0), "drive_sigma_z_um": 40.0}
 
     start = {m: machine.get(pvs.STRENGTHS[m][0]) for m in magnets}
+    monkeypatch.setattr("builtins.input", lambda prompt: "N")
+    with pytest.raises(RuntimeError, match="declined"):         # the first strength writes are asked
+        sextupoles.strength_test(beam, lps, step=150.0)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
     test = sextupoles.strength_test(beam, lps, step=150.0)
     assert np.abs(np.array(test["R"]) - S).max() < 0.02
     assert test["lps_spacing_um_per_kG"]["S2EL"] == pytest.approx(0.02, abs=1e-6)
@@ -184,6 +188,11 @@ def test_write_test(sext, monkeypatch):
     epics.caput("SIM:MOVERS:FROZEN", 1, wait=True)              # the GUI not in SERVER mode
     with pytest.raises(actuate.NotArrived):
         sextupoles.write_test()
+    assert abs(actuate.state()["net"]["mover"]["S2EL_y"]) < 1e-9        # the setpoint put back all the same
+    assert sextupoles.write_tests(["S2EL_y", "S1ER_y"]) == []           # each left out, the next still tried
+    epics.caput("SIM:MOVERS:FROZEN", 0, wait=True)
+    time.sleep(1)                                               # the stand-in's pots take a tick to follow again
+    assert sextupoles.write_tests(["S2EL_y", "S1ER_y"]) == ["S2EL_y", "S1ER_y"]
 
 
 @needs_daq
@@ -207,6 +216,12 @@ def test_coupling_pairs(sext, monkeypatch):
         assert out["L1"]["lps_per_unit"]["spacing_um"] == pytest.approx(45, abs=1e-6)
         net = actuate.state()["net"]
         assert abs(net["L1"]) < 1e-9 and all(abs(v) < 1e-9 for v in net["mover"].values())
+        sextupoles.go_to({"S2_opp_x": sextupoles.where()["S2_opp_x"] + 0.1})    # as after a correction: the pairs
+        readings = iter([lps, lambda: None, lps, lps] * 2)                      # are about there, and end there;
+        out = sextupoles.coupling_pairs(beam, lambda: next(readings)(), h_mm=0.2, l1_deg=0.5)   # one reading invalid
+        assert out["S2_common_x"]["lps_per_unit"] is None and out["S2_common_x"]["rows"][1]["lps"] is None
+        net = actuate.state()["net"]["mover"]
+        assert net["S2EL_x"] == pytest.approx(0.1, abs=1e-9) and net["S2ER_x"] == pytest.approx(-0.1, abs=1e-9)
     finally:
         actuate.disarm()
         for n, v in preq.items():
@@ -216,8 +231,9 @@ def test_coupling_pairs(sext, monkeypatch):
 
 @needs_daq
 def test_calibration_resumes_after_a_hold(sext):
-    """A scan that raises mid-calibration: the movers go back to the start, and calibrate(resume=...) continues with
-    the next scan, keeping the earlier ones; the result is the same response."""
+    """A scan that raises mid-calibration: nothing more is written (the movers stay at that design point), back()
+    returns to the start when called, and calibrate(resume=...) continues with the next scan, keeping the earlier
+    ones; the result is the same response."""
     actuate.arm("test", movers=True, lps=False)
     start = actuate.mover_setpoints()
     beam = Beam(np.zeros(len(sextupoles.FEATURES)), start)
@@ -225,13 +241,17 @@ def test_calibration_resumes_after_a_hold(sext):
 
     def flaky():
         calls["n"] += 1
-        if calls["n"] == 7:
+        if calls["n"] == 6:                                   # at a design point
             raise RuntimeError("scan held")
         return beam()
 
     with pytest.raises(RuntimeError, match="scan held"):
         sextupoles.calibrate(flaky, steps={a: 0.2 for a in sextupoles.AXES}, runs=8)
+    assert any(abs(v) > 0.1 for v in actuate.state()["net"]["mover"].values())      # where it stopped
+    sextupoles.back()
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
+    with pytest.raises(RuntimeError, match="no procedure"):
+        sextupoles.back()
     progress = sorted((session.DATA / session.SHIFT / "slice").glob("calibration_progress_*.json"))[-1]
     cal = sextupoles.calibrate(flaky, resume=str(progress))
     assert len(cal["scans"]) == 2 + 8 + 1 + 2
@@ -299,3 +319,47 @@ def test_lps_reader(monkeypatch):
     assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
     assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
     assert read() is None and len(steps) == 4 and tcav[0] == 0.0
+
+
+@needs_daq
+@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7"])
+def test_correct_with_a_policy(sext, monkeypatch, policy):
+    """correct() with an MBRL policy's proposer (sx_rl), from a +-25 % model of the response and from the policy's own
+    prior (R None): it moves, keeps a held axis where it is, and stops within tolerance, at the noise floor or at the
+    scan limit."""
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    R = true_axes()
+    x_off = {"S1EL_y": 0.3, "S2_opp_x": -0.15, "S2ER_y": 0.2}
+    beam = Beam(-R @ np.array([x_off.get(a, 0.0) for a in sextupoles.AXES]), start)
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    held = sextupoles.where()["S1ER_x"]
+    used = [a for a in sextupoles.AXES if a != "S1ER_x"]
+    out = sextupoles.correct(beam, R * (1 + RNG.normal(0, 0.25, R.shape)), NOISE, axes=used, proposer=policy)
+    assert len(out["history"]) >= 2 and sextupoles.where()["S1ER_x"] == pytest.approx(held, abs=1e-6)
+    assert out["within"] or out["stop"].startswith(("the noise floor", "the scan limit")), out["stop"]
+    out = sextupoles.correct(beam, None, NOISE, proposer=policy, max_scans=4)
+    assert np.array(out["R_after"]).shape == R.shape
+
+
+@needs_daq
+def test_an_axis_left_out(sext, monkeypatch):
+    """With an axis left out (its write test failed): the calibration doesn't move or fit it, correct() refuses a
+    response that doesn't match its axes, and the return test detunes and corrects only the rest, within the limits
+    even next to the budget."""
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    used = [a for a in sextupoles.AXES if a != "S1EL_y"]
+    beam = Beam(np.zeros(len(sextupoles.FEATURES)), start)
+    cal = sextupoles.calibrate(beam, runs=8, axes=used)
+    assert cal["axes"] == used and np.array(cal["R"]).shape == (len(sextupoles.FEATURES), len(used))
+    assert all(s["x"].keys() == set(used) for s in cal["scans"])
+    with pytest.raises(ValueError, match="axes"):
+        sextupoles.correct(beam, cal["R"], cal["noise"])
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] + 0.9})        # 0.1 mm from the budget on one side
+    trials = sextupoles.return_test(beam, {"measured": cal["R"]}, cal["noise"], blocks=3, seed=1, axes=used)
+    assert len(trials) == 3 and all("S1EL_y" not in t["detune"] for t in trials)
+    assert all(t["detune"].get("S2ER_y", -1) < 0 for t in trials)           # only away from the budget
+    net = actuate.state()["net"]["mover"]
+    assert abs(net.get("S1EL_y", 0.0)) < 1e-9 and net["S2ER_y"] == pytest.approx(0.9, abs=1e-6)
