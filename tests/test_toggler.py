@@ -248,6 +248,24 @@ def test_disarm_stops_it(tcav, tmp_path):
     assert [json.loads(line)["state"] for line in ledger.read_text().splitlines()[1:]] == ["started", "stopped"]
 
 
+def test_on_beam_pv_silent(tcav, tmp_path):
+    """The klystron's on-beam PV doesn't answer at all (12-16: it is read for the record only): the toggler starts,
+    toggles and stops as usual, the TCAV at rest, the PV recorded as None."""
+    tcav.mode("ok")
+    code = CHILD.replace('pvs.TCAV_OFF_S, pvs.TCAV_ON_S = 0.2, 0.4', """pvs.TCAV_OFF_S, pvs.TCAV_ON_S = 0.2, 0.4
+from twobunch_deploy import machine
+real_get = machine.get
+def get(name, as_string=False):
+    if name == pvs.TCAV_ON_BEAM:
+        raise TimeoutError("no answer from " + name)
+    return real_get(name, as_string=as_string)
+machine.get = get""")
+    got = result(tcav.child(tmp_path, code=code))
+    assert "error" not in got and got["rest"]["at rest"] and got["now"]["at rest"], got
+    assert got["rest"]["on beam"] is None and got["ledger"][1]["tcav"]["on beam"] is None
+    assert [e["state"] for e in got["ledger"][1:]] == ["started", "stopped"] and got["ledger"][2]["errors"] == []
+
+
 def test_stop_when_a_read_does_not_answer(tcav, tmp_path):
     """The TCAV's amplitude doesn't answer at the stop: the exit writes are made, the stop is in the ledger with the
     read's error, and stop_toggler() raises."""
