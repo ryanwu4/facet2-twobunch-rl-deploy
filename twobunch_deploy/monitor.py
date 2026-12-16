@@ -3,8 +3,11 @@
 nothing to the machine; it saves only its own figures and table, in the plots/ folder of each trial's shift. It reads
 the shift folders and the day folders of the records from before 12-06 (session.py).
 
-  live()             every 30 s: the status line, the newest step's figure and the convergence of the last
-                     WINDOW_HOURS; saves each finished trial's figures and the table
+  live()             every 30 s, one screen: the status line and the LPS page, or during the sextupole block the
+                     sextupole page and the return trials; saves each finished trial's figures and the tables
+  lps_page()         the newest step's median frames and frame offsets, and the slew block's progress, in one figure
+  sextupole_page()   the newest slice scan's x', y' and charge against energy, J, slopes, offsets and movers, in one
+                     figure
   status()           armed or not and by whom, our net move, the running trial and its progress, the last step
   trials(...)        the plan's trials, and the one running, with their proposals (plan and episode logs)
   table(...)         one row per trial: its score (mean spacing error), the fraction within 10 um, holds, clips, ...
@@ -52,6 +55,8 @@ NC_PER_ELECTRON = 1.602176634e-10
 
 _steps: dict = {}           # step records read so far, by path (they don't change once written)
 _scans: dict = {}           # slice-scan records read so far (without their per-shot arrays), by path
+_newest_shots: dict = {}    # the newest accepted slice scan's shots and objective, recomputed from its record, by path
+PAGE = (18, 8)              # in: live()'s one figure per view, about 1800 x 800 px, one screen of a landscape window
 _manifests: dict = {}       # policy manifests read so far, by policy name
 
 
@@ -319,17 +324,21 @@ def _latest_block(trial_list: list[dict]) -> set:
 
 
 def convergence(trial_list: list[dict] | None = None, show=("spacing", "sigma_z", "cost", "moves"), since=None,
-                controller=None, goal=None):
+                controller=None, goal=None, axes=None):
     """Each trial's errors, goal cost and net moves against proposal number: the return trials of the last
     WINDOW_HOURS by default (and the one running), faded, the latest block's bold, each controller's median (over 2 or
     more trials) dashed. `show`: any of "spacing", "sigma_z", "cost", "L1", "L2" ("moves" is both L1 and L2). Returns
-    the figure."""
+    the figure; with `axes` (one per panel), draws on those (lps_page)."""
     import matplotlib.pyplot as plt
 
     if trial_list is None:
         trial_list = trials(since, kinds=("return",), controller=controller, goal=goal)
     panels = [k for s in show for k in (("L1", "L2") if s == "moves" else (s,))]
-    fig, axes = plt.subplots(len(panels), 1, figsize=(9, 2.3 * len(panels) + 0.6), sharex=True, squeeze=False)
+    alone = axes is None
+    if alone:
+        fig, axes = plt.subplots(len(panels), 1, figsize=(9, 2.3 * len(panels) + 0.6), sharex=True, squeeze=False)
+    else:
+        fig, axes = axes[0].figure, np.reshape(axes, (-1, 1))
     bold = _latest_block(trial_list)
     for ax, key in zip(axes[:, 0], panels):
         by = {}
@@ -351,7 +360,8 @@ def convergence(trial_list: list[dict] | None = None, show=("spacing", "sigma_z"
         if key in ("L1", "L2"):
             ax.axhline(0, color="0.6", lw=0.8)
         ax.set_ylabel(PANELS[key])
-    axes[-1, 0].set_xlabel("proposal")
+    for ax in axes[-1:, 0] if alone else axes[:, 0]:
+        ax.set_xlabel("proposal")
     handles = [plt.Line2D([], [], color=COLOURS[c], lw=2, label=c) for c in CONTROLLERS
                if any(t["controller"] == c for t in trial_list)]
     handles += [plt.Line2D([], [], color="k", lw=2, ls="--", label="median"),
@@ -359,7 +369,8 @@ def convergence(trial_list: list[dict] | None = None, show=("spacing", "sigma_z"
     axes[0, 0].legend(handles=handles, fontsize=8, ncol=len(handles), loc="upper right")
     window = f" since {_since(since):%m-%d %H:%M}" if since else f" in the last {WINDOW_HOURS} h"
     axes[0, 0].set_title(f"{len(trial_list)} trials{window}", fontsize=9)
-    fig.tight_layout()
+    if alone:
+        fig.tight_layout()
     return fig
 
 
@@ -407,10 +418,11 @@ def blocks(trial_list: list[dict] | None = None, since=None):
     return fig
 
 
-def slews(trial_list: list[dict] | None = None, since=None):
+def slews(trial_list: list[dict] | None = None, since=None, axes=None):
     """The newest slew block's trials (of `trial_list`, or of the last WINDOW_HOURS, with the one running) against
     proposal number: the spacing and the policy's length as read, each goal as a stepped black line, and the net L1
-    and L2 moves; one line per controller, the goal changes dotted. Returns the figure, None if there is no slew."""
+    and L2 moves; one line per controller, the goal changes dotted. Returns the figure, None if there is no slew; with
+    `axes` (four), draws on those (lps_page)."""
     import matplotlib.pyplot as plt
 
     found = [t for t in (trial_list if trial_list is not None else trials(since)) if t["kind"] == "slew"
@@ -425,7 +437,11 @@ def slews(trial_list: list[dict] | None = None, since=None):
     panels = (("spacing_um", "goal_spacing_um", "spacing (um)"),
               ("length_um", "goal_length_um", f"{block[-1]['length_key']} (um)"), ("L1", None, PANELS["L1"]),
               ("L2", None, PANELS["L2"]))
-    fig, axes = plt.subplots(len(panels), 1, figsize=(9, 2.3 * len(panels) + 0.6), sharex=True)
+    alone = axes is None
+    if alone:
+        fig, axes = plt.subplots(len(panels), 1, figsize=(9, 2.3 * len(panels) + 0.6), sharex=True)
+    else:
+        fig = axes[0].figure
     for ax, (key, goal, label) in zip(axes, panels):
         for t in block:
             ax.plot([q["n"] for q in t["proposals"]], [q[key] for q in t["proposals"]], marker="o", ms=3, lw=1.6,
@@ -438,13 +454,15 @@ def slews(trial_list: list[dict] | None = None, since=None):
         for seg in score_slew({"proposals": longest})[1:]:
             ax.axvline(seg["first"] - 0.5, color="0.6", lw=0.8, ls=":")
         ax.set_ylabel(label)
-    axes[0].legend(fontsize=8, ncol=len(block) + 1, loc="upper right")
-    axes[-1].set_xlabel("proposal")
+    axes[0].legend(fontsize=8 if alone else 7, ncol=len(block) + 1 if alone else 3, loc="upper right")
+    for ax in axes[-1:] if alone else axes:
+        ax.set_xlabel("proposal")
     names = "".join(str(seg["goal"]) for seg in score_slew({"proposals": longest}))
     policy = next((t["policy"] for t in block if t.get("policy")), None)
     axes[0].set_title(f"slew {names}, policy {policy}, {block[-1]['time']:%m-%d %H:%M}"
                       + (" (running)" if block[-1]["running"] else ""), fontsize=9)
-    fig.tight_layout()
+    if alone:
+        fig.tight_layout()
     return fig
 
 
@@ -567,12 +585,10 @@ def health(since=None, hours: float | None = None):
     return fig
 
 
-def latest_step():
-    """The newest step's figure (viz.step, as r.show() draws it), from its record and .npz; None if there is none. A
-    step still being saved (its record first, then the .npz of all its frames, a few seconds) is passed over for the
+def _newest_step():
+    """The newest step whose record and .npz are both there: (time, path, record, its medians, its updates), or None.
+    A step still being saved (its record first, then the .npz of all its frames, a few seconds) is passed over for the
     one before it."""
-    from . import viz
-
     for t, path in reversed(_step_files(_since("all"))[-3:]):
         try:
             record = json.loads(path.read_text())
@@ -583,10 +599,21 @@ def latest_step():
                                saved["update_value"])]
         except Exception:               # not all there yet: empty or partly written (EOFError, BadZipFile, ...)
             continue
-        fig = viz.step(record, medians, updates)
-        fig.suptitle(f"{path.name}, {t:%H:%M:%S}: {'valid' if record.get('valid') else 'invalid'}", fontsize=9)
-        return fig
+        return t, path, record, medians, updates
     return None
+
+
+def latest_step():
+    """The newest step's figure (viz.step, as r.show() draws it), from its record and .npz; None if there is none."""
+    from . import viz
+
+    newest = _newest_step()
+    if newest is None:
+        return None
+    t, path, record, medians, updates = newest
+    fig = viz.step(record, medians, updates)
+    fig.suptitle(f"{path.name}, {t:%H:%M:%S}: {'valid' if record.get('valid') else 'invalid'}", fontsize=9)
+    return fig
 
 
 # --- the sextupole block's views (12-17) ------------------------------------------------------------------------
@@ -607,6 +634,28 @@ def _scan(path: Path) -> dict | None:
             return None
         _scans[path] = {k: record.get(k) for k in ("features", "objective", "slow", "hold", "status")}
     return _scans[path]
+
+
+def _newest_scan():
+    """The newest accepted slice scan (a held one has no features): (time, path, record, shots, objective), its shots
+    and objective recomputed from the record by the scan's own analysis (slicebpm), or None."""
+    from . import slicebpm
+
+    for t, path in reversed(_scan_files(_since("all"))[-5:]):
+        if path not in _newest_shots:
+            try:
+                record = json.loads(path.read_text())
+            except (OSError, json.JSONDecodeError):     # being written just now
+                continue
+            if not record.get("features") or "per_shot" not in record:
+                continue
+            columns = {c: np.asarray(record["per_shot"][c], float) for c in slicebpm.COLUMNS}
+            shots = slicebpm.analyze(columns, record["jaw_log"], record["slow"][pvs.Q0D],
+                                     record["settings"]["z_target"])
+            _newest_shots.clear()
+            _newest_shots[path] = (t, path, record, shots, slicebpm.objective(shots))
+        return _newest_shots[path]
+    return None
 
 
 def latest_scan():
@@ -632,11 +681,13 @@ def latest_scan():
     return None
 
 
-def scan_history(since=None):
+def scan_history(since=None, axes=None):
     """The slice scans of the last WINDOW_HOURS against time (one point per scan): the witness's and the drive's slopes
     (mm, mrad) and the drive - witness offsets (um, urad), with the fixed tolerances dotted; J; and the settings each
     scan read before its sweep, as changes from the first scan shown: the mover setpoints (mm) and the sextupole
-    strength setpoints (kG). A held scan (no features) is a grey line. Returns the figure, None if there is no scan."""
+    strength setpoints (kG). A held scan (no features) is a grey line. Returns the figure, None if there is no scan.
+    With `axes` (five: the slopes, the offsets, J, the movers), draws on those (sextupole_page), the strengths dashed on
+    the movers' panel, and only if they moved."""
     import matplotlib.dates as mdates
     import matplotlib.pyplot as plt
 
@@ -650,7 +701,11 @@ def scan_history(since=None):
     groups = (("witness slopes (mm, mrad)", [f"wit_a1_{u}" for u in planes], sextupoles.TOLERANCE["a1_x"]),
               ("drive slopes (mm, mrad)", [f"dri_a1_{u}" for u in planes], sextupoles.TOLERANCE["a1_x"]),
               ("drive - witness (um, urad)", [f"off_{u}" for u in planes], sextupoles.TOLERANCE["off_x"]))
-    fig, axes = plt.subplots(6, 1, figsize=(9, 13), sharex=True)
+    alone = axes is None
+    if alone:
+        fig, axes = plt.subplots(6, 1, figsize=(9, 13), sharex=True)
+    else:
+        fig = axes[0].figure
     for ax, (label, keys, tol) in zip(axes, groups):
         for k, u in zip(keys, planes):
             ax.plot([t for t, _ in good], [r["features"][k] for _, r in good], marker="o", ms=3, lw=1.2,
@@ -662,22 +717,32 @@ def scan_history(since=None):
     axes[3].semilogy([t for t, _ in good], [r["objective"]["J"] for _, r in good], "k", marker="o", ms=3, lw=1.2)
     axes[3].set_ylabel("J (um urad)")
     first = scans[0][1].get("slow") or {}
-    for ax, label, names in ((axes[4], "mover setpoint change (mm)", {a: pv[0] for a, pv in pvs.MOVER_AXES.items()}),
-                             (axes[5], "strength change (kG)", {m: pv[0] for m, pv in pvs.STRENGTHS.items()})):
-        for name, pv in names.items():
+    movers = {a: pv[0] for a, pv in pvs.MOVER_AXES.items()}
+    strengths = {m: pv[0] for m, pv in pvs.STRENGTHS.items()}
+    panels = [(axes[4], "mover setpoint change (mm)", movers, "-", None, "upper left")]
+    if alone:
+        panels.append((axes[5], "strength change (kG)", strengths, "-", None, "upper left"))
+    elif any(r["slow"].get(pv) != first.get(pv) for _, r in scans if r.get("slow") for pv in strengths.values()):
+        panels.append((axes[4].twinx(), "strength change (kG), dashed", strengths, "--", ("k", "0.45", "C8", "C9"),
+                       "lower right"))
+    for ax, label, names, style, colours, corner in panels:
+        for i, (name, pv) in enumerate(names.items()):
             points = [(t, r["slow"][pv] - first[pv]) for t, r in scans if pv in first and pv in (r.get("slow") or {})]
-            ax.plot([t for t, _ in points], [d for _, d in points], marker="o", ms=3, lw=1.2, label=name)
+            ax.plot([t for t, _ in points], [d for _, d in points], marker="o", ms=3, lw=1.2, ls=style,
+                    color=colours[i] if colours else None, label=name)
         ax.axhline(0, color="0.6", lw=0.8)
         ax.set_ylabel(label)
-        ax.legend(fontsize=7, ncol=4, loc="upper left")
+        ax.legend(fontsize=7 if alone else 6, ncol=4, loc=corner)
     for ax in axes:
         for t, r in scans:
             if not r.get("features"):
                 ax.axvline(t, color="0.75", lw=1.0)
-    axes[-1].xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    for ax in axes[-1:] if alone else axes:
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
     axes[0].set_title(f"{len(scans)} slice scans, {scans[0][0]:%m-%d %H:%M} to {scans[-1][0]:%H:%M}; "
                       f"{len(scans) - len(good)} held", fontsize=9)
-    fig.tight_layout()
+    if alone:
+        fig.tight_layout()
     return fig
 
 
@@ -689,12 +754,13 @@ def _trial_files(since: datetime.datetime) -> list[tuple[datetime.datetime, Path
     return sorted(t for t in out if t[0] >= since)
 
 
-def return_table(since=None, path: Path | None = None, show: bool = True) -> list[dict]:
-    """One row per sextupole return trial (sextupoles.return_test; the last WINDOW_HOURS' by default, Ryan 12-16; a trial
-    that stopped early saves nothing, so isn't here): its block and detune, the method, the scans its correction took, whether it ended within tolerance, why it stopped,
-    its last scan's and its best point's miss (the weighted squared distance from the reference that the correction
-    minimises), the last scan's J and the policy that ran. Printed with each method's totals (unless not `show`);
-    written as CSV to `path` if given. Returns the rows."""
+def return_table(since=None, path: Path | None = None, show: bool = True, latest: bool = False) -> list[dict]:
+    """One row per sextupole return trial (sextupoles.return_test; the last WINDOW_HOURS' by default; Ryan 12-16). A
+    trial that stopped early saves nothing, so isn't here. Each row: its block and detune, the method, the scans its
+    correction took, whether it ended within tolerance, why it stopped, its last scan's and its best point's miss (the
+    weighted squared distance from the reference that the correction minimises), the last scan's J and the policy that
+    ran. Printed with each method's totals (unless not `show`; with `latest`, only the newest block's rows above the
+    totals, as live() shows it); written as CSV to `path` if given. Returns the rows."""
     rows = []
     for t, f in _trial_files(_since(since)):
         try:
@@ -715,8 +781,10 @@ def return_table(since=None, path: Path | None = None, show: bool = True) -> lis
         return rows
     print(f"{'time':11} {'blk':>3} {'detune (mm)':28} {'method':10} {'scans':>5} {'within':>6} {'last miss':>9} "
           f"{'best miss':>9} {'J':>7}  stop")
-    for i, r in enumerate(rows):
-        if i and (r["block"], r["detune"]) != (rows[i - 1]["block"], rows[i - 1]["detune"]):
+    shown = [r for r in rows if (r["block"], r["detune"]) == (rows[-1]["block"], rows[-1]["detune"])] \
+        if latest and rows else rows
+    for i, r in enumerate(shown):
+        if i and (r["block"], r["detune"]) != (shown[i - 1]["block"], shown[i - 1]["detune"]):
             print()                                         # a new block
         print(f"{r['time']:11} {r['block']:3d} {r['detune'][:28]:28} {r['method'][:10]:10} {r['scans']:5d} "
               f"{'yes' if r['within'] else 'no':>6} {r['final_miss']:9.0f} {r['best_miss']:9.0f} {r['final_J']:7.0f}  "
@@ -727,6 +795,68 @@ def return_table(since=None, path: Path | None = None, show: bool = True) -> lis
               f"{np.median([r['scans'] for r in mine]):.1f}, median last miss "
               f"{np.median([r['final_miss'] for r in mine]):.0f}")
     return rows
+
+
+# --- live()'s pages: one figure per view, one screen (Ryan 12-16) ------------------------------------------------
+
+def lps_page():
+    """live()'s LPS view in one figure (PAGE): on top, the newest step's +V and -V median frames and each frame's
+    x_d - x_w (viz.step's top two rows: the toggler's switching and the tags); below, the newest slew block (spacing
+    and length against their goals, net L1 and L2 moves), or the return trials' convergence if the newest trial isn't
+    a slew. The step's other rows, the TCAV readbacks and the goal cost: latest_step(), convergence()."""
+    import matplotlib.pyplot as plt
+
+    from . import viz
+
+    fig = plt.figure(figsize=PAGE)
+    grid = fig.add_gridspec(2, 4, height_ratios=[1.15, 1])
+    top = [fig.add_subplot(grid[0, 0]), fig.add_subplot(grid[0, 1]), fig.add_subplot(grid[0, 2:])]
+    bottom = [fig.add_subplot(grid[1, i]) for i in range(4)]
+    newest = _newest_step()
+    if newest is None:
+        top[0].set_title("no step yet", fontsize=9)
+    else:
+        t, path, record, medians, _ = newest
+        viz.step_images(top[:2], record, medians, compact=True)
+        viz.step_offsets(top[2], record)
+        r = record.get("reading") or {}
+        reading = (f"spacing {r['spacing_um']:.0f} um, drive sigma_z {r['drive_sigma_z_um']:.1f} um" if r else
+                   "no reading")
+        fig.suptitle(f"step {t:%H:%M:%S}: {'valid' if record.get('valid') else 'invalid'}, {reading}", fontsize=10)
+    found = trials()
+    if found and found[-1]["kind"] == "slew":
+        slews(found, axes=bottom)
+    else:
+        convergence(show=("spacing", "sigma_z", "moves"), axes=bottom)
+    fig.tight_layout()
+    return fig
+
+
+def sextupole_page():
+    """live()'s sextupole view in one figure (PAGE): on top, the newest accepted scan's x' and y' and slice charge
+    against energy (as its own figure draws them) and J over the scans; below, the witness's and the drive's slopes,
+    the drive - witness offsets and the movers' changes, the strengths' dashed on the same panel if they moved
+    (scan_history over the last WINDOW_HOURS). The scan's whole figure: latest_scan()."""
+    import matplotlib.pyplot as plt
+
+    from . import viz
+
+    fig = plt.figure(figsize=PAGE)
+    grid = fig.add_gridspec(2, 4)
+    top = [fig.add_subplot(grid[0, i]) for i in range(4)]
+    bottom = [fig.add_subplot(grid[1, i]) for i in range(4)]
+    newest = _newest_scan()
+    if newest is None:
+        top[0].set_title("no accepted slice scan yet", fontsize=9)
+    else:
+        t, path, record, shots, objective = newest
+        viz.scan_panels(top[:3], shots, objective, [("energy", "xp", "x' (urad)"), ("energy", "yp", "y' (urad)"),
+                                                     ("energy", "charge", "slice charge (nC)")])
+        fig.suptitle(record.get("status") or f"{path.name}, {t:%H:%M:%S}", fontsize=9)
+    if scan_history(axes=[bottom[0], bottom[1], bottom[2], top[3], bottom[3]]) is None:
+        bottom[0].set_title("no slice scan yet", fontsize=9)
+    fig.tight_layout()
+    return fig
 
 
 # --- status and the live view -----------------------------------------------------------------------------------
@@ -854,31 +984,24 @@ def _plots(episode_log: str) -> Path:
     return folder
 
 
-def _trend(show):
-    """live()'s LPS trend: the newest slew block if the newest trial is a slew, else the return trials' convergence."""
-    t = trials()
-    return slews(t) if t and t[-1]["kind"] == "slew" else convergence(show=show)
-
-
-def _views(view: str | None, show) -> tuple:
-    """live()'s figures: the LPS ones (the newest step, the trend) or the sextupole block's (the newest slice scan,
-    the scan history); with no `view`, whichever of a step and a slice scan was saved last."""
+def _views(view: str | None) -> tuple:
+    """live()'s views: the LPS page, or the sextupole page and the return trials (the newest block's rows and each
+    method's totals, once there is one); with no `view`, whichever of a step and a slice scan was saved last."""
     if view is None:
         steps, scans = _step_files(_since("all")), _scan_files(_since("all"))
         view = "sextupoles" if scans and (not steps or scans[-1][0] > steps[-1][0]) else "lps"
     if view == "sextupoles":
-        return (("the newest slice scan", latest_scan), ("the scan history", scan_history),
-                ("the return trials", lambda: _trial_files(_since(None)) and return_table()))
-    return ("the newest step", latest_step), ("the trend", lambda: _trend(show))
+        return (("the sextupole page", sextupole_page),
+                ("the return trials", lambda: _trial_files(_since(None)) and return_table(latest=True)))
+    return (("the LPS page", lps_page),)
 
 
-def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save: bool = True,
-         iterations: int | None = None, view: str | None = None) -> None:
-    """Redraws every `every_s` until the kernel is interrupted (or for `iterations`): the status line; then the newest
-    step's figure and the last WINDOW_HOURS' convergence (`show` as in convergence()), or the newest slew block when
-    the newest trial is a slew; during the sextupole block, the newest slice scan and the scan history instead (the
-    choice follows whichever was saved last, a step or a slice scan; `view` "lps" or "sextupoles" fixes it). With
-    `save`, the finished trials' figures and the tables (save_finished)."""
+def live(every_s: float = 30, save: bool = True, iterations: int | None = None, view: str | None = None) -> None:
+    """Redraws every `every_s` until the kernel is interrupted (or for `iterations`), one screen (Ryan 12-16): the
+    status line and the LPS page (lps_page); during the sextupole block, the sextupole page (sextupole_page) and the
+    return trials' newest block and totals instead (the choice follows whichever was saved last, a step or a slice
+    scan; `view` "lps" or "sextupoles" fixes it). With `save`, the finished trials' figures and the tables
+    (save_finished)."""
     import matplotlib.pyplot as plt
     from IPython.display import clear_output, display
 
@@ -887,7 +1010,7 @@ def live(every_s: float = 30, show=("spacing", "sigma_z", "cost", "moves"), save
         while iterations is None or n < iterations:
             n += 1
             clear_output(wait=True)
-            for name, draw in (("status", status), *_views(view, show),
+            for name, draw in (("status", status), *_views(view),
                                *((("saving", save_finished),) if save else ())):
                 try:                    # a file caught mid-write, say: note it and go on; the next refresh retries
                     out = draw()

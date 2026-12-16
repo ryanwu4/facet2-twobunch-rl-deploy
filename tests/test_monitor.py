@@ -72,6 +72,9 @@ def test_slew_scores_and_figure(monkeypatch, capsys):
     assert len(monitor.slew_table()) == 2 and "settle" in capsys.readouterr().out
     fig = monitor.slews()
     assert len(fig.axes) == 4 and "slew AB" in fig.axes[0].get_title()
+    page = monitor.lps_page()                                           # Ryan 12-16: one screen
+    assert len(page.axes) == 7 and "slew AB" in page.axes[3].get_title() and page.axes[0].get_title() == "no step yet"
+    assert tuple(page.get_size_inches()) == monitor.PAGE
     assert "0 trials" in monitor.convergence().axes[0].get_title()      # the return trials' view leaves slews out
     written = monitor.save_finished()
     assert sorted(f.name for f in written) == sorted([f"{t['time']:%Y%m%d_%H%M%S}_slew_none.png",
@@ -114,9 +117,11 @@ def test_scan_views(monkeypatch):
     assert len(fig.axes) == 6 and "3 slice scans" in fig.axes[0].get_title() and "1 held" in fig.axes[0].get_title()
     assert fig.axes[4].lines[0].get_ydata()[-1] == pytest.approx(0.2)           # the movers' change from the first scan
     assert fig.axes[5].lines[0].get_ydata()[-1] == pytest.approx(300.0)
-    assert [name for name, _ in monitor._views(None, ("spacing",))] == ["the newest slice scan", "the scan history",
-                                                                         "the return trials"]
-    assert [name for name, _ in monitor._views("lps", ("spacing",))] == ["the newest step", "the trend"]
+    page = monitor.sextupole_page()                 # no scan here keeps its shots: the history alone; strengths moved
+    assert len(page.axes) == 9 and "3 slice scans" in page.axes[4].get_title()
+    assert page.axes[0].get_title() == "no accepted slice scan yet" and page.axes[8].get_ylabel().startswith("strength")
+    assert [name for name, _ in monitor._views(None)] == ["the sextupole page", "the return trials"]
+    assert [name for name, _ in monitor._views("lps")] == ["the LPS page"]
     monitor.live(every_s=0, iterations=1, save=False)
 
 
@@ -135,6 +140,8 @@ def test_trials_scores_and_figures(monkeypatch, capsys):
     assert len(monitor.table(tr)) == 4 and "watch" in capsys.readouterr().out
     assert len(monitor.convergence().axes) == 5 and len(monitor.convergence(show=["spacing"]).axes) == 1
     assert len(monitor.convergence(controller="es").axes[0].lines) >= 1
+    page = monitor.lps_page()                                           # not a slew: the convergence below
+    assert len(page.axes) == 7 and "trials in the last" in page.axes[3].get_title() and page.axes[6].lines
     assert "es - mbrl: median +14.3 um, mbrl better in 1 of 1" in monitor.blocks().axes[0].get_title()
     assert monitor.hold_series(tr[3]).axes
     written = monitor.save_finished()
@@ -216,9 +223,9 @@ def test_running_trial_and_status(monkeypatch, tmp_path):
 
 def test_return_table(monkeypatch, capsys):
     """Ryan 12-16: the sextupole return trials from their records, one row each, a blank line between blocks, each
-    method's totals; returns.csv in the shift's plots/ by save_finished; nothing printed by live()'s view without
-    any."""
-    view = dict(monitor._views("sextupoles", ("spacing",)))["the return trials"]
+    method's totals; live()'s view prints only the newest block above the totals, and nothing without any trial;
+    returns.csv in the shift's plots/ by save_finished."""
+    view = dict(monitor._views("sextupoles"))["the return trials"]
     assert not view() and capsys.readouterr().out == ""
     folder = session.folder("slice")
     start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(minutes=10)
@@ -231,7 +238,7 @@ def test_return_table(monkeypatch, capsys):
         path = folder / f"return_trial_{start + datetime.timedelta(minutes=i):%Y%m%d_%H%M%S}.json"
         path.write_text(json.dumps(trial))
     (folder / f"return_trial_{start + datetime.timedelta(minutes=5):%Y%m%d_%H%M%S}.json").write_text("{")  # mid-write
-    rows = view()
+    rows = monitor.return_table()
     out = capsys.readouterr().out
     assert [(r["block"], r["method"], r["scans"], r["within"]) for r in rows] == [
         (1, "measured", 3, True), (1, "mbrl", 5, False), (2, "mbrl", 2, True), (2, "measured", 4, True)]
@@ -239,6 +246,9 @@ def test_return_table(monkeypatch, capsys):
     assert "\n\n" in out and "(sx_movers_sign_v1)" in out
     assert "measured: within 2 of 2, median scans 3.5, median last miss 250" in out
     assert "mbrl: within 1 of 2, median scans 3.5, median last miss 250" in out
+    assert view() == rows                                               # live(): the newest block and the totals
+    out = capsys.readouterr().out
+    assert "S1ER_x +0.39" in out and "S1EL_y +0.27" not in out and "measured: within 2 of 2" in out
     monitor.save_finished()
     saved = (session.DATA / session.SHIFT / "plots" / "returns.csv").read_text().splitlines()
     assert len(saved) == 5 and saved[0].startswith("time,block,detune,method,scans,within")
@@ -249,13 +259,13 @@ def test_live_goes_on_past_a_failed_view(monkeypatch, capsys):
     tries it again."""
     def caught_mid_write():
         raise EOFError("No data left in file")
-    monkeypatch.setattr(monitor, "latest_step", caught_mid_write)
+    monkeypatch.setattr(monitor, "_newest_step", caught_mid_write)
     shown = []
     monkeypatch.setattr("IPython.display.display", lambda fig: shown.append(fig))
     monitor.live(every_s=0, iterations=2, save=False)
     out = capsys.readouterr().out
-    assert out.count("the newest step: EOFError: No data left in file (retried at the next refresh)") == 2
-    assert len(shown) == 2 and "no trial running" in out
+    assert out.count("the LPS page: EOFError: No data left in file (retried at the next refresh)") == 2
+    assert not shown and "no trial running" in out
 
 
 @needs_daq
@@ -269,6 +279,8 @@ def test_latest_step_and_health(replay, monkeypatch):
     session._npz_saving.result()                                  # its .npz, written in the background
     fig = monitor.latest_step()
     assert fig is not None and "step_" in fig._suptitle.get_text()
+    page = monitor.lps_page()                                           # its median frames and offsets on the page
+    assert page._suptitle.get_text().startswith("step ") and page.axes[0].images and page.axes[2].lines
     newest = sorted(session.DATA.glob("*/steps/step_*.json"))[-1]
     saving = newest.with_name(f"step_{datetime.date.today():%Y%m%d}_235959.json")   # a later step being saved: its
                                                                                       # .npz still empty
