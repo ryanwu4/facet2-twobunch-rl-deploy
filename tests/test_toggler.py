@@ -110,9 +110,14 @@ def started(child) -> None:
 
 
 def result(child) -> dict:
-    out, err = child.communicate(timeout=120)
-    assert out and out.splitlines()[-1].startswith("{"), (out, err)
-    return json.loads(out.splitlines()[-1])
+    """The child's last line (its json), then its exit. Its output is read by lines, not to its end: where no CA
+    repeater runs yet (GitHub's runner), the first child starts one, which inherits the pipe and never closes it."""
+    lines = []
+    while not (lines and lines[-1].startswith("{")) and (line := child.stdout.readline()):
+        lines.append(line)
+    assert lines and lines[-1].startswith("{"), lines
+    child.wait(timeout=120)
+    return json.loads(lines[-1])
 
 
 @pytest.fixture(scope="module")
