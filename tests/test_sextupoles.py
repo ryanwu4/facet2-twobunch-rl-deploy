@@ -410,7 +410,7 @@ def test_a_stop_holds_the_next_procedure(sext):
 
 
 @needs_daq
-def test_back_in_another_session_is_refused(sext, monkeypatch):
+def test_back_in_another_session_is_refused(sext, monkeypatch, capsys):
     """12-15 review: a stop that disarms (a refused trim, a setpoint changed by someone else). back() is counted from
     the stopped session's arm point: disarmed, or armed again, it is refused with the undo_all() that reverses that
     session's writes, and keeps its entry until stay()."""
@@ -442,7 +442,9 @@ def test_back_in_another_session_is_refused(sext, monkeypatch):
     assert len(actuate.undo_all(ledger, kinds=("strength",))) == 1
     for m in magnets:
         assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
-    sextupoles.stay()
+    capsys.readouterr()
+    sextupoles.stay()                                               # the undo line, which back() no longer prints
+    assert f"actuate.undo_all({ledger!r}, kinds=('strength',))" in capsys.readouterr().out
     with pytest.raises(RuntimeError, match="no procedure stopped early"):
         sextupoles.back()
 

@@ -189,10 +189,15 @@ def back() -> None:
 
 def stay() -> None:
     """Go on from where the procedure that stopped early left the movers and strengths: back() no longer returns to
-    its start, and the next procedure starts from here."""
+    its start, and the next procedure starts from here. After a stop that disarmed it prints the undo_all() back()
+    would have named (12-16 sim test: after stay() nothing else names it)."""
     if not _stopped:
         raise RuntimeError("no procedure stopped early since the last back()")
-    print(f"staying where {_stopped[-1][0]} stopped")
+    name, _, ledger, kinds = _stopped[-1]
+    print(f"staying where {name} stopped")
+    if actuate.state().get("ledger") != ledger:
+        print(f"its session ({ledger}) is no longer armed. To take its writes back to its arm point later: arm (for "
+              f"the movers, with section 9's limits), actuate.undo_all({ledger!r}, kinds={kinds!r}), actuate.disarm()")
     _stopped.clear()
 
 
