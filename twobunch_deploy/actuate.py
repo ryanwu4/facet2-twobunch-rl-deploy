@@ -9,7 +9,12 @@ else, and here allows them only in put_preq() and turn_knob().
   changes are logged and accepted, not refused, and undo_all() reverses only our own moves
 
 What can be written is in pvs: the two L1 phase setpoints (PREQ, absolute) and the L2 phase multiknob (a delta), each
-write at most one policy action, and the net move per armed session within a budget. Nothing is written before arm(),
+write at most one policy action, and the net move per armed session within a budget. For the sextupole block (12-17):
+the BC20 sextupole movers' setpoints (pvs.MOVER_AXES; each write waits for the pots to follow) and four sextupole
+strengths (pvs.STRENGTHS, trimmed through the magnet service; each write checks BACT), each within pvs.SEXT_WRITE's
+limits per axis or magnet, and never both S2 x movers in the same direction unless asked (it changes BC20's R56).
+arm(..., movers=..., strengths=...) arms them beside L1 and L2 (or alone, lps=False), in the same ledger, so one
+undo_all() reverses every kind, newest first. Nothing is written before arm(),
 which takes a lock (one armed session at a time, across processes) and checks that PREQ's feedback is off. Every write
 goes in the session's ledger (logs/ledger_<time>.jsonl in the shift's folder, session.py), once before it is sent and
 once after its readback check. undo_all() reverses a ledger's writes from any process, so a session that died can be
@@ -40,6 +45,15 @@ L2_TOL = 0.01           # deg: each subbooster setpoint must move by the multikn
 KNOB_TIMEOUT_S = 10.0   # the multiknob call
 KNOB_SETTLE_S = 5.0     # the subbooster setpoints reach the gateway about once a second: wait at most this long
 UNDO_PAUSE_S = 1.0      # between undo_all()'s writes, so the setpoints step back at a pace the feedbacks can follow
+SETPOINT_TOL = 1e-4     # mm: a mover setpoint must read back the value written to it within this
+MOVER_TOL = 0.1         # mm: a mover has arrived when its pot reads the setpoint within this (Sergei's tolerance)
+MOVER_TIMEOUT_S = 30.0  # a mover whose pot doesn't arrive in this long: the GUI isn't in SERVER mode, or it's stuck
+MOVER_SETTLE_S = 2.0    # after the last pot arrives (Sergei's settle)
+POT_OFFSET_MM = {}      # axis: known pot - setpoint offset, mm (e.g. S1EL_x -0.105 when its pot slipped, 11-19)
+STRENGTH_TOL = 1.0      # kG: BACT must read the BDES written within this (to check on srv01)
+STRENGTH_SETPOINT_TOL = 1e-3    # kG: a BDES must read back the value asked within this
+STRENGTH_TIMEOUT_S = 30.0   # the magnet service call, which returns when the trim is done
+STRENGTH_SETTLE_S = 20.0    # after the trim, for the field (Yiheng's SETTLE_TIME_K)
 
 _session: dict | None = None    # this process's armed session: name, ledger, multiknob connection, limits
 writes = 0                      # writes this process has sent, in any session (advise.py checks readings against it)
@@ -51,7 +65,13 @@ def lock_path() -> Path:
     return session.DATA / "armed.lock"
 
 
-def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, external: list | None = None) -> dict:
+class NotArrived(RuntimeError):
+    """A mover's pot or a strength's BACT didn't reach its new setpoint in time: the write is done and in the ledger
+    (undo_all reverses it), the session stays armed, and the operator decides."""
+
+
+def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, external: list | None = None,
+        movers: dict | bool | None = None, strengths: dict | bool | None = None, lps: bool = True) -> dict:
     """Arm this process to write, as `name`, with the session's `budget` (net move per kind, deg; default pvs.WRITE's)
     and `step_scale` (per kind, within pvs.STEP_SCALE; default 1): the largest write is pvs.WRITE's step times it. Take
     the lock, check that PREQ's feedback is off (no PREQ update in QUIET_S), read the starting setpoints and open a
@@ -61,6 +81,10 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     hold under a changing machine). For them the PREQ check is skipped, and a move or undo that finds the setpoints
     changed since our last write logs the change as an "external" ledger line and goes on from there, instead of
     disarming. The budget counts only our writes. Nothing tells such a change from a feedback left on (Ryan: no cap).
+
+    `movers`, `strengths` (12-17): also arm the sextupole movers / strengths, with pvs.SEXT_WRITE's limits (True) or
+    those given (a dict of step, budget and, for movers, absolute). `lps=False` arms only them: no L1 / L2 writes and no
+    PREQ check (the sextupole block may run with the bunch-length feedbacks on).
 
     Refuses if this process is armed already, if a running process holds the lock, or if PREQ updated. A lock left by
     a process that no longer runs on this host is taken over, saying so: then undo_all() can reverse its ledger.
@@ -75,14 +99,24 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     if not all(pvs.STEP_SCALE[0] <= v <= pvs.STEP_SCALE[1] for v in scale.values()):
         raise ValueError(f"step setting {scale} outside {pvs.STEP_SCALE}")
     budget = {k: float((budget or {}).get(k, pvs.WRITE[k]["budget"])) for k in pvs.WRITE}
-    write = {k: {"step": pvs.WRITE[k]["step"] * scale[k], "budget": budget[k]} for k in pvs.WRITE}
+    write = {k: {"step": pvs.WRITE[k]["step"] * scale[k], "budget": budget[k]} for k in pvs.WRITE} if lps else {}
+    for kind, limits in (("mover", movers), ("strength", strengths)):
+        if limits:
+            extra = set(limits if isinstance(limits, dict) else {}) - set(pvs.SEXT_WRITE[kind])
+            if extra:
+                raise ValueError(f"{kind} limits take {list(pvs.SEXT_WRITE[kind])}, not {sorted(extra)}")
+            write[kind] = {**pvs.SEXT_WRITE[kind], **(limits if isinstance(limits, dict) else {})}
+    if not write:
+        raise ValueError("nothing to arm: lps=False and no movers or strengths")
     if lock_path().exists():
         held = json.loads(lock_path().read_text())
         if held["host"] != socket.gethostname() or _running(held["pid"]):
             raise RuntimeError(f"armed by {held['name']} (pid {held['pid']} on {held['host']}) since {held['time']}")
         print(f"taking over the lock {held['name']} left (pid {held['pid']} no longer runs); "
               f"its ledger: {held['ledger']}")
-    if "L1" in external:
+    if not lps:
+        print("L1 and L2 not armed: the PREQ feedback check is skipped")
+    elif "L1" in external:
         print("L1 external: the PREQ feedback check is skipped; PREQ changes by others are logged and accepted")
     else:
         with machine.updates(pvs.L1_SETPOINTS) as updates:
@@ -96,12 +130,18 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
              "host": socket.gethostname(), "write": write, "step_scale": scale, "external": external,
              "multiknob": pvs.MULTIKNOB,
              "p4p": pvaccess_version(),
-             "start": {n: machine.get(n) for n in [*pvs.L1_SETPOINTS, *pvs.MULTIKNOB_MOVES]}}
+             "start": {n: machine.get(n) for n in [*pvs.L1_SETPOINTS, *pvs.MULTIKNOB_MOVES]} if lps else {}}
+    if "mover" in write:
+        first["start_movers"] = _read_kind("mover", list(pvs.MOVER_AXES))
+        first["start_pots"] = _pots(list(pvs.MOVER_AXES))
+    if "strength" in write:
+        first["start_strengths"] = _read_kind("strength", list(pvs.STRENGTHS))
+        first["start_bact"] = {m: machine.get(pvs.STRENGTHS[m][1]) for m in pvs.STRENGTHS}
     with open(ledger, "x") as f:                            # never over an existing ledger
         print(json.dumps(first), file=f)
     lock_path().write_text(json.dumps({"name": name, "pid": os.getpid(), "host": socket.gethostname(),
                                        "time": first["time"], "ledger": session.relative(ledger)}))
-    _session = {"name": name, "ledger": ledger, "knob": None, "write": write, "step_scale": scale,
+    _session = {"name": name, "ledger": ledger, "knob": None, "magnets": None, "write": write, "step_scale": scale,
                 "external": external}
     return first
 
@@ -109,8 +149,9 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
 def disarm() -> None:
     """Stop writing from this process: close the session's multiknob connection and release the lock."""
     global _session
-    if _session is not None and _session["knob"] is not None:
-        _session["knob"].close()
+    for connection in ("knob", "magnets"):
+        if _session is not None and _session[connection] is not None:
+            _session[connection].close()
     if _session is not None and lock_path().exists() and json.loads(lock_path().read_text())["pid"] == os.getpid():
         lock_path().unlink()
     _session = None
@@ -141,6 +182,37 @@ def move_l2(delta: float, proposal: int | None = None) -> dict:
     return _write_l2(delta, before, proposal=proposal)
 
 
+def move_movers(delta: dict, proposal: int | None = None, common: bool = False) -> dict:
+    """Move sextupole movers by `delta` ({axis: mm}, axes of pvs.MOVER_AXES), all in one write: each setpoint to its
+    current value plus its delta, then wait for the pots. Refuses unless armed with movers, each change within one step,
+    each axis's net change within the budget and its setpoint within the absolute limit, and both S2 x movers not
+    moved the same way (BC20's R56) unless `common` (the coupling pair); and unless every setpoint still reads what this
+    session last left (or found at arm()), else someone moved one in the GUI and it disarms. A move larger than a step
+    is the caller's to split. Raises NotArrived, the write done and logged, if a pot doesn't follow. While an episode
+    runs, refused unless its `proposal` is given. Returns the ledger entry."""
+    _manual(proposal)
+    delta = {a: float(d) for a, d in delta.items() if d != 0}
+    _check_sext("mover", delta, common)
+    before = _read_kind("mover", list(pvs.MOVER_AXES))
+    _others_sext("mover", before)
+    return _write_movers(delta, {a: before[a] for a in delta}, {a: before[a] + d for a, d in delta.items()},
+                         proposal=proposal)
+
+
+def move_strengths(delta: dict, proposal: int | None = None) -> dict:
+    """Change sextupole strengths by `delta` ({magnet: kG}, magnets of pvs.STRENGTHS), all in one trim: each BDES to
+    its current value plus its delta, then check BACT. Refuses as move_movers() does (armed with strengths, one step per
+    magnet, net within the budget, setpoints where this session left them). Raises NotArrived, the write done and logged,
+    if a BACT doesn't follow; disarms if the BDES didn't change as asked. Returns the ledger entry."""
+    _manual(proposal)
+    delta = {m: float(d) for m, d in delta.items() if d != 0}
+    _check_sext("strength", delta)
+    before = _read_kind("strength", list(pvs.STRENGTHS))
+    _others_sext("strength", before)
+    return _write_strengths(delta, {m: before[m] for m in delta}, {m: before[m] + d for m, d in delta.items()},
+                            proposal=proposal)
+
+
 def undo_all(ledger: str | Path | None = None) -> list[dict]:
     """Reverse the writes in `ledger` (this session's if None; a path as a lock or a record names it, relative to the
     records directory, or absolute), newest first, through the same checks as a move; the
@@ -165,6 +237,11 @@ def undo_all(ledger: str | Path | None = None) -> list[dict]:
     undone = []
     for e in reversed(done):
         if e["write"] in reversed_already:
+            continue
+        if e["kind"] in pvs.SEXT_WRITE:
+            if undone:
+                time.sleep(UNDO_PAUSE_S)
+            undone.append(_undo_sext(e, path))
             continue
         names = pvs.L1_SETPOINTS if e["kind"] == "L1" else pvs.MULTIKNOB_MOVES
         tol = L1_TOL if e["kind"] == "L1" else L2_TOL
@@ -201,7 +278,7 @@ def state() -> dict:
     ended = {e["write"] for e in entries if e["state"] != "pending"}
     return {"armed": True, "name": _session["name"], "ledger": session.relative(_session["ledger"]),
             "write": _session["write"], "step_scale": _session["step_scale"], "external": _session["external"],
-            "net": {kind: _net(kind) for kind in pvs.WRITE},
+            "net": {kind: _net(kind) for kind in _session["write"]},
             "pending": [e for e in entries if e["state"] == "pending" and e["write"] not in ended]}
 
 
@@ -263,6 +340,40 @@ def put_preq(target: dict) -> None:
         pv.disconnect()
 
 
+def put_movers(target: dict) -> None:
+    """Write each mover setpoint in `target` ({setpoint PV: mm}) over Channel Access, waiting for each write to
+    complete. The GUI in SERVER mode then moves the movers."""
+    import epics
+
+    setpoints = [setpoint for setpoint, _ in pvs.MOVER_AXES.values()]
+    for name, value in target.items():
+        if name not in setpoints:
+            raise ValueError(f"{name} is not a mover setpoint")
+        pv = epics.PV(name, auto_monitor=False)
+        pv.put(value, wait=True, timeout=5)
+        pv.disconnect()
+
+
+def trim_strengths(target: dict) -> str:
+    """Trim each sextupole supply in `target` ({the magnet service's name: kG}) to that BDES: one AIDA-PVA call to the
+    magnet service, as ops' slc_mags.set_magnets makes it (TRIM), but with LIMITCHECK ALL so the whole call fails if any
+    magnet's limit does. It returns when the trim is done. Uses the armed session's PVAccess connection, as
+    turn_knob(). Returns the reply as text; raises on an error or a timeout."""
+    from p4p.client.thread import Context
+    from p4p.nt import NTURI
+
+    names = [service for _, _, service in pvs.STRENGTHS.values()]
+    if set(target) - set(names):
+        raise ValueError(f"{sorted(set(target) - set(names))} are not sextupole supplies")
+    if _session["magnets"] is None:
+        _session["magnets"] = Context("pva")
+    request = NTURI([("MAGFUNC", "s"), ("LIMITCHECK", "s"),
+                     ("VALUE", ("S", "query", [("names", "as"), ("values", "ad")]))]).wrap(
+        scheme="pva", path=pvs.MAGNET_SERVICE,
+        kws={"MAGFUNC": "TRIM", "LIMITCHECK": "ALL", "VALUE": {"names": list(target), "values": list(target.values())}})
+    return str(_session["magnets"].rpc(pvs.MAGNET_SERVICE, request, timeout=STRENGTH_TIMEOUT_S))
+
+
 def turn_knob(delta: float) -> str:
     """Turn the L2 phase multiknob by `delta` deg: the same AIDA-PVA call as ops' multiknob wrapper in F2_pytools (an
     NTURI to the service with the knob's name and the delta), with a timeout. Uses the armed session's PVAccess
@@ -321,6 +432,8 @@ def _check(kind: str, delta: float) -> None:
     are where we left them; Ryan 12-02.)"""
     if _session is None:
         raise RuntimeError("not armed")
+    if kind not in _session["write"]:
+        raise RuntimeError(f"not armed for {kind}")
     limit = _session["write"][kind]
     if abs(delta) > limit["step"] + 1e-9:
         raise ValueError(f"{kind} {delta:+.3f} deg is more than one step ({limit['step']} deg)")
@@ -368,6 +481,146 @@ def _write_l2(delta: float, before: dict, undo: dict | None = None, proposal: in
     return entry
 
 
+def _check_sext(kind: str, delta: dict, common: bool = False) -> None:
+    """Refuse a sextupole write unless armed for `kind`, every axis or magnet known, each change at most one step, each
+    net change within the budget, each mover setpoint within the absolute limit, and (movers, unless `common`) both
+    S2 x movers not moved the same way."""
+    if _session is None:
+        raise RuntimeError("not armed")
+    if kind not in _session["write"]:
+        raise RuntimeError(f"not armed for {kind}s")
+    known = pvs.MOVER_AXES if kind == "mover" else pvs.STRENGTHS
+    if not delta or set(delta) - set(known):
+        raise ValueError(f"{kind} changes {delta}: give some of {list(known)}")
+    limit, net = _session["write"][kind], _net(kind)
+    for k, d in delta.items():
+        if abs(d) > limit["step"] + 1e-9:
+            raise ValueError(f"{k} {d:+.4g} is more than one step ({limit['step']})")
+        if abs(net.get(k, 0.0) + d) > limit["budget"] + 1e-9:
+            raise ValueError(f"{k} {d:+.4g} would take its net change past the budget (+-{limit['budget']})")
+    if kind == "mover":
+        now = _read_kind("mover", list(delta))
+        for a, d in delta.items():
+            if abs(now[a] + d) > limit["absolute"] + 1e-9:
+                raise ValueError(f"{a} to {now[a] + d:+.3f} mm is past the absolute limit (+-{limit['absolute']} mm)")
+        a, b = pvs.S2_COMMON
+        if not common and abs(delta.get(a, 0.0) + delta.get(b, 0.0)) > 1e-9:
+            raise ValueError(f"{a} and {b} would move together by {delta.get(a, 0.0) + delta.get(b, 0.0):+.3f} mm "
+                             "(BC20's R56); only opposite moves, unless common=True for the coupling pair")
+
+
+def _others_sext(kind: str, now: dict) -> None:
+    """The `kind` setpoints read `now`, against what this session last left: if someone moved one (by hand in the
+    GUI, or another tool), disarm and raise."""
+    expected = _last_sext(kind)
+    tol = SETPOINT_TOL if kind == "mover" else STRENGTH_SETPOINT_TOL
+    moved = {k: now[k] - expected[k] for k in expected if abs(now[k] - expected[k]) > tol}
+    if moved:
+        disarm()
+        raise RuntimeError(f"{kind} setpoints moved since our last write: "
+                           f"{', '.join(f'{k} {d:+.4g}' for k, d in moved.items())}; disarmed")
+
+
+@_held
+def _write_movers(delta: dict, before: dict, target: dict, undo: dict | None = None,
+                  proposal: int | None = None) -> dict:
+    entry = _log({"kind": "mover", "delta": delta, "before": before, "target": target, "undo": undo,
+                  "state": "pending", **({"proposal": proposal} if proposal is not None else {})})
+    put_movers({pvs.MOVER_AXES[a][0]: v for a, v in target.items()})
+    after = _read_kind("mover", list(target))
+    if not all(abs(after[a] - target[a]) <= SETPOINT_TOL for a in target):
+        _log({**entry, "after": after, "state": "mismatch"})
+        disarm()
+        raise RuntimeError(f"mover setpoints read {after} after writing {target}; disarmed")
+    pots = _wait_pots(target)
+    arrived = all(abs(pots[a] - target[a]) <= MOVER_TOL for a in target)
+    entry = _log({**entry, "after": after, "pots": pots, "arrived": arrived, "state": "done"})
+    if not arrived:
+        raise NotArrived(f"mover pots {pots} not within {MOVER_TOL} mm of {target} after {MOVER_TIMEOUT_S:.0f} s: "
+                         "is the sextupole GUI in SERVER mode? The setpoints are written (undo_all() reverses them)")
+    time.sleep(MOVER_SETTLE_S)
+    return entry
+
+
+@_held
+def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None = None,
+                     proposal: int | None = None) -> dict:
+    entry = _log({"kind": "strength", "delta": delta, "before": before, "target": target, "undo": undo,
+                  "state": "pending", **({"proposal": proposal} if proposal is not None else {})})
+    try:
+        reply = trim_strengths({pvs.STRENGTHS[m][2]: v for m, v in target.items()})
+    except Exception as e:              # a timeout or a refusal: the BDES say whether it trimmed
+        reply = repr(e)
+    after = _read_kind("strength", list(target))
+    if not all(abs(after[m] - target[m]) <= STRENGTH_SETPOINT_TOL for m in target):
+        unchanged = all(abs(after[m] - before[m]) <= STRENGTH_SETPOINT_TOL for m in target)
+        _log({**entry, "reply": reply, "after": after, "state": "not applied" if unchanged else "mismatch"})
+        disarm()
+        raise RuntimeError(f"strengths {'not applied' if unchanged else 'mismatch'}: BDES {after} after asking "
+                           f"{target} (reply {reply}); disarmed")
+    bact = {m: machine.get(pvs.STRENGTHS[m][1]) for m in target}
+    arrived = all(abs(bact[m] - target[m]) <= STRENGTH_TOL for m in target)
+    entry = _log({**entry, "reply": reply, "after": after, "bact": bact, "arrived": arrived, "state": "done"})
+    if not arrived:
+        raise NotArrived(f"strength BACT {bact} not within {STRENGTH_TOL} kG of {target}; the BDES are written "
+                         "(undo_all() reverses them)")
+    time.sleep(STRENGTH_SETTLE_S)
+    return entry
+
+
+def _undo_sext(e: dict, path: Path) -> dict:
+    """Reverse sextupole write `e` of the ledger at `path`: only if its setpoints still read its after values (else
+    disarm), back to its before values, through the same limits (a reversal may restore the S2 common move)."""
+    kind = e["kind"]
+    tol = SETPOINT_TOL if kind == "mover" else STRENGTH_SETPOINT_TOL
+    now = _read_kind(kind, list(e["after"]))
+    if not all(abs(now[k] - e["after"][k]) <= tol for k in now):
+        disarm()
+        raise RuntimeError(f"write {e['write']} of {path} can't be undone: its setpoints are {now}, not "
+                           f"{e['after']}; disarmed")
+    back = {k: -d for k, d in e["delta"].items()}
+    try:
+        _check_sext(kind, back, common=True)
+    except ValueError as err:
+        limits = json.loads(path.read_text().splitlines()[0])["write"]
+        raise ValueError(f"{err}. To undo {path.name}, arm with at least its limits: {limits}") from None
+    undo = {"ledger": session.relative(path), "write": e["write"]}
+    write = _write_movers if kind == "mover" else _write_strengths
+    return write(back, now, e["before"], undo)
+
+
+def _read_kind(kind: str, keys: list) -> dict:
+    """The current setpoints of some mover axes (mm) or strengths (BDES, kG), by axis or magnet."""
+    if kind == "mover":
+        return {a: machine.get(pvs.MOVER_AXES[a][0]) for a in keys}
+    return {m: machine.get(pvs.STRENGTHS[m][0]) for m in keys}
+
+
+def _pots(axes: list) -> dict:
+    """Each axis's pot reading less its known offset (POT_OFFSET_MM), mm: where the mover is, in setpoint terms."""
+    return {a: machine.get(pvs.MOVER_AXES[a][1]) - POT_OFFSET_MM.get(a, 0.0) for a in axes}
+
+
+def _wait_pots(target: dict) -> dict:
+    """Wait up to MOVER_TIMEOUT_S for every moved axis's pot to read its target within MOVER_TOL; the last readings."""
+    end = time.time() + MOVER_TIMEOUT_S
+    while True:
+        pots = _pots(list(target))
+        if all(abs(pots[a] - target[a]) <= MOVER_TOL for a in target) or time.time() > end:
+            return pots
+        time.sleep(0.2)
+
+
+def _last_sext(kind: str) -> dict:
+    """Every setpoint of `kind` as this session's writes left it: arm()'s reading, updated by each done write."""
+    first = json.loads(Path(_session["ledger"]).read_text().splitlines()[0])
+    last = dict(first["start_movers" if kind == "mover" else "start_strengths"])
+    for e in _entries(_session["ledger"]):
+        if e["kind"] == kind and e["state"] == "done":
+            last.update(e["after"])
+    return last
+
+
 def _log(entry: dict) -> dict:
     """Append `entry` to this session's ledger, numbered and timed; returns it as written. A new write gets the next
     number; its result line repeats it with the same number. An external line has write None (no number)."""
@@ -404,8 +657,16 @@ def _last(kind: str) -> dict:
     return {n: start[n] for n in (pvs.L1_SETPOINTS if kind == "L1" else pvs.MULTIKNOB_MOVES)}
 
 
-def _net(kind: str) -> float:
-    return sum(e["delta"] for e in _entries(_session["ledger"]) if e["kind"] == kind and e["state"] == "done")
+def _net(kind: str) -> float | dict:
+    """The net change this session's done writes made: deg for L1 / L2; {axis or magnet: change} for the sextupoles."""
+    done = [e for e in _entries(_session["ledger"]) if e["kind"] == kind and e["state"] == "done"]
+    if kind not in pvs.SEXT_WRITE:
+        return sum(e["delta"] for e in done)
+    net = {}
+    for e in done:
+        for k, d in e["delta"].items():
+            net[k] = net.get(k, 0.0) + d
+    return net
 
 
 def _read(names: list[str]) -> dict:

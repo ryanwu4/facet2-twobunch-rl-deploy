@@ -1,7 +1,7 @@
 """Only actuate.py can write to the machine (v2); everything else is read-only by construction (v1).
 
 Every line of the package and of each notebook's code cells is checked against FORBIDDEN, and PV names
-may appear only in pvs.py. actuate.py may use pyepics' put and p4p's rpc, but only inside its two write
+may appear only in pvs.py. actuate.py may use pyepics' put and p4p's rpc, but only inside its four write
 functions (WRITERS). The last tests check the patterns themselves: they must catch these write calls and
 PV names and pass these reads.
 """
@@ -42,9 +42,9 @@ def code_lines():
                     yield f"{nb.name} cell {c}", i, line
 
 
-# actuate.py's two write functions, and the patterns only it may use
+# actuate.py's four write functions, and the patterns only it may use
 ACTUATE = Path("twobunch_deploy/actuate.py")
-WRITERS = {"put_preq": "put", "turn_knob": "rpc"}
+WRITERS = {"put_preq": "put", "turn_knob": "rpc", "put_movers": "put", "trim_strengths": "rpc"}
 ACTUATE_MAY = (r"\bput\b", r"\brpc\b", r"\bcaproto\b|\bp4p\b")
 
 
@@ -56,7 +56,8 @@ def test_no_write_calls():
 
 
 def test_writes_only_in_actuate_writers():
-    """In actuate.py, every put or rpc call is in its writer: put_preq() puts, turn_knob() makes the rpc."""
+    """In actuate.py, every put or rpc call is in its writer: put_preq() and put_movers() put, turn_knob() and
+    trim_strengths() make the rpc."""
     tree = ast.parse((REPO / ACTUATE).read_text())
     found = []
     for function in ast.walk(tree):

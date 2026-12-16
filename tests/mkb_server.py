@@ -1,7 +1,8 @@
-"""Stand-in for the AIDA-PVA multiknob service, for the offline tests: serves the RPC actuate.turn_knob() calls
-(pvs.MULTIKNOB_SERVICE) over PVAccess. A call must name pvs.MULTIKNOB, as the real service needs the knob's name. It
-turns the soft IOC's LI12-14 subbooster setpoints by the delta over Channel Access, as the real knob moves them 1:1, and
-replies with the delta. Prints "ready", then serves until killed.
+"""Stand-ins for the AIDA-PVA multiknob and magnet services, for the offline tests: serves the RPCs actuate.turn_knob()
+and actuate.trim_strengths() call (pvs.MULTIKNOB_SERVICE, pvs.MAGNET_SERVICE) over PVAccess. A multiknob call must
+name pvs.MULTIKNOB, as the real service needs the knob's name. It turns the soft IOC's LI12-14 subbooster setpoints by
+the delta over Channel Access, as the real knob moves them 1:1, and replies with the delta. A magnet call sets the
+named sextupole supplies' BDES and BACT on the soft IOC. Prints "ready", then serves until killed.
 
     python tests/mkb_server.py
 
@@ -17,6 +18,9 @@ from p4p.server.thread import SharedPV
 from twobunch_deploy import pvs
 
 service = SharedPV(nt=NTScalar("d"), initial=0.0)
+magnets = SharedPV(nt=NTScalar("d"), initial=0.0)
+SUPPLIES = {service_name: (bdes, bact) for bdes, bact, service_name in pvs.STRENGTHS.values()}
+BACT_ERROR = 0.2        # kG: the stand-in BACT lands this far from the BDES, inside actuate.STRENGTH_TOL
 
 
 @service.rpc
@@ -31,7 +35,26 @@ def turn(pv, op):
     op.done(NTScalar("d").wrap(delta))
 
 
-with Server(providers=[{pvs.MULTIKNOB_SERVICE: service}]):
+@magnets.rpc
+def trim(pv, op):
+    """The magnet service: TRIM sets each named supply's BDES and its BACT; unknown names or LIMITCHECK other than ALL
+    are refused (actuate always asks ALL). A value past 5000 kG in size is refused as a limit failure, nothing set."""
+    query = op.value().query
+    names, values = list(query.VALUE.names), [float(v) for v in query.VALUE.values]
+    if query.MAGFUNC != "TRIM" or query.LIMITCHECK != "ALL" or set(names) - set(SUPPLIES):
+        op.done(error=f"refused: {query.MAGFUNC} {query.LIMITCHECK} {names}")
+        return
+    if any(abs(v) > 5000 for v in values):
+        op.done(error="limit check failed")
+        return
+    for name, value in zip(names, values):
+        bdes, bact = SUPPLIES[name]
+        epics.caput(bdes, value, wait=True)
+        epics.caput(bact, value + BACT_ERROR, wait=True)
+    op.done(NTScalar("d").wrap(len(names)))
+
+
+with Server(providers=[{pvs.MULTIKNOB_SERVICE: service, pvs.MAGNET_SERVICE: magnets}]):
     print("ready", flush=True)
     while True:
         time.sleep(1)
