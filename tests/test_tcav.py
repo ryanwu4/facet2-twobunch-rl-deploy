@@ -1,4 +1,5 @@
-"""TCAV readbacks matched to frames by pulse ID, the off / + / - tags and the frames dropped after each flip.
+"""TCAV readbacks matched to frames by pulse ID, the off / + / - tags and the frames dropped after each flip; the tags
+from the toggler's switches.
 
 The synthetic tests run everywhere. The comparison with Yiheng Ye's classify_tcav_shots on the DAQ runs, and the
 session test on the soft IOC, run only where those are (conftest.py).
@@ -56,6 +57,65 @@ def test_dropped():
     assert acquire.dropped(pulse_ids, np.array(tags, dtype=object), 0.25).tolist() == expected
 
 
+# A toggler's cycle: (time of the switch, enabled, polarity of the window it begins or, when off, of the next one)
+CYCLE = [(t0 + dt, on, sign) for t0 in (-14.0, 0.0, 14.0) for dt, on, sign in
+         ((0.0, False, -1), (2.5, True, -1), (7.0, False, 1), (9.5, True, 1))]
+# The frames that count, with ON_GUARD 1 s and OFF_GUARD 0.15 s; the rest are neither
+COUNTED = [(0.15, 2.35, "off"), (3.5, 6.85, "-"), (7.15, 9.35, "off"), (10.5, 13.85, "+"), (14.15, 16.35, "off")]
+
+
+def toggler_writes(order: str) -> list:
+    """The writes of the TCAV enable and phase setpoint over CYCLE, as machine.Update, in each toggler's order (12-15):
+    "loney" (the setpoint to the next polarity at the off switch, again at the on switch), "jinseop" (2 deg short at the
+    off switch, in full at the on switch), "nmm" (0 at the off switch, the polarity 2 ms before the enable)."""
+    e, p = pvs.TCAV_ENABLE, pvs.TCAV_PHASE_SETPOINT
+    writes = []
+    for t, on, sign in CYCLE:
+        setpoint = {"loney": 90.0 * sign, "jinseop": (90.0 if on else 88.0) * sign, "nmm": 90.0 * sign if on else 0.0}
+        if order == "nmm" and on:
+            writes += [machine.Update(p, 0, t - 0.002, setpoint[order]), machine.Update(e, 0, t, 1)]
+        else:
+            writes += [machine.Update(e, 0, t, int(on)), machine.Update(p, 0, t + 0.002, setpoint[order])]
+    return writes
+
+
+def monitored(writes: list, start: float, stop: float) -> list:
+    """What a monitor of each PV gets from `start` to `stop`: its value at `start` with the time of its last write, then
+    each later write."""
+    first = {u.name: u for u in writes if u.timestamp <= start}
+    return list(first.values()) + [u for u in writes if start < u.timestamp <= stop]
+
+
+@pytest.mark.parametrize("order", ["loney", "jinseop", "nmm"])
+@pytest.mark.parametrize("rate", [10, 5])
+@pytest.mark.parametrize("start", [1.0, 3.0])      # in an off window that began at 0, in a - window that began at 2.5
+def test_switch_tags(order, rate, start):
+    """The same tags from each toggler's order of writes, at 10 and 5 Hz, from a capture that begins in an off window
+    or in an on window: the guards are timed from the switches before the capture, not from its start."""
+    timestamps = start + 0.03 + np.arange(int((16.0 - start) * rate)) / rate
+    updates = monitored(toggler_writes(order), start, timestamps[-1] + 0.1)
+    expected = [next((tag for a, b, tag in COUNTED if a <= t < b), "neither") for t in timestamps]
+    tags = acquire.switch_tags(timestamps, updates, 1.0, 0.15)
+    assert tags.tolist() == expected and {"+", "-", "off"} <= set(expected)
+
+
+def test_switch_tags_edges():
+    e, p = pvs.TCAV_ENABLE, pvs.TCAV_PHASE_SETPOINT
+    writes = toggler_writes("loney")
+    timestamps = 1.03 + np.arange(150) / 10
+    expected = acquire.switch_tags(timestamps, monitored(writes, 1.0, 16.0), 1.0, 0.15)
+    # an enable as 0.0 / 1.0, and written again with its value: the same tags
+    floats = [u._replace(value=float(u.value)) for u in writes] + [machine.Update(e, 0, 8.0, 0)]
+    floats.sort(key=lambda u: u.timestamp)
+    assert acquire.switch_tags(timestamps, monitored(floats, 1.0, 16.0), 1.0, 0.15).tolist() == expected.tolist()
+    # either PV without an update (not connected): None
+    assert acquire.switch_tags(timestamps, [u for u in writes if u.name == e], 1.0, 0.15) is None
+    assert acquire.switch_tags(timestamps, [u for u in writes if u.name == p], 1.0, 0.15) is None
+    # enabled with the setpoint at 0, and frames before the enable's first update: neither
+    updates = [machine.Update(p, 0, 0.0, 0.0), machine.Update(e, 0, 5.0, 1)]
+    assert acquire.switch_tags([4.9, 6.5], updates, 1.0, 0.15).tolist() == ["neither", "neither"]
+
+
 def test_readback():
     frames = [machine.Frame(p, 100.0 + i, 0.0, None) for i, p in enumerate([10, 46, 82, 118])]
     a, p = pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE
@@ -101,9 +161,30 @@ def test_tcav_test(replay, tmp_path, monkeypatch):
     for t, ranges in summary["range"].items():
         assert ranges["amplitude"] == [amplitude[tags == t].min(), np.median(amplitude[tags == t]),
                                        amplitude[tags == t].max()]
-    [record] = tmp_path.glob("*_S4/tcav_test_*.json")
+    [record] = tmp_path.glob("*/tests/tcav_test_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))     # JSON keys are strings
     saved = np.load(record.with_suffix(".npz"))
     assert saved["pulse_id"].tolist() == frame_ids and saved["tag"].tolist() == tags.tolist()
     assert np.array_equal(saved["amplitude"], amplitude) and np.array_equal(saved["phase"], phase)
     assert np.isin(saved["update_name"], [pvs.TCAV_AMPLITUDE, pvs.TCAV_PHASE]).sum() == 60     # and the L1, L2 PVs'
+
+
+@needs_daq
+def test_capture_without_switches(replay, tmp_path, monkeypatch, capsys):
+    """With TAGS "switches" and the TCAV enable not answering, a capture reads the readback tags and says so."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    monkeypatch.setattr(acquire, "TAGS", "switches")
+    monkeypatch.setitem(pvs.READ, "TEST:SOFT_IOC:MISSING", "a PV no IOC serves")
+    monkeypatch.setattr(acquire, "MONITORED", [name if name != pvs.TCAV_ENABLE else "TEST:SOFT_IOC:MISSING"
+                                               for name in acquire.MONITORED])
+    replay("roi")
+    summary = session.tcav_test(seconds=4)            # the frames from the end of the 2 s the PV is waited for
+    assert summary["tagging"]["asked"] == "switches" and summary["tagging"]["used"] == "readback"
+    assert summary["tagging"]["switches"] is None
+    assert "the readback tags are read" in capsys.readouterr().out
+    [record] = tmp_path.glob("*/tests/tcav_test_*.npz")
+    saved = np.load(record)
+    readbacks = tcav_readbacks()
+    tags = acquire.tag(*np.array([readbacks[p] for p in saved["pulse_id"]]).T)
+    assert saved["tag"].tolist() == saved["readback_tag"].tolist() == tags.tolist() and "switch_tag" not in saved
+    assert summary["tags"] == summary["tagging"]["readback"] == dict(Counter(tags))

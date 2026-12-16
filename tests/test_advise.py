@@ -21,7 +21,8 @@ ZERO = np.zeros(2)
 @pytest.fixture(autouse=True)
 def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "DATA", tmp_path)
-    for name, value in (("_readings", []), ("_episode", None), ("_proposal", None)):
+    for name, value in (("_readings", []), ("_fractions", []), ("_dropped", []), ("_episode", None),
+                        ("_proposal", None)):
         monkeypatch.setattr(advise, name, value)
     monkeypatch.setattr(actuate, "episode", None)
     monkeypatch.setattr(actuate, "writes", 0)
@@ -29,14 +30,15 @@ def clean(tmp_path, monkeypatch):
     advise.end_episode()
 
 
-def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um", frames=30):
+def fake(spacing_um=150.0, sigma_z_um=40.0, valid=True, failed="|spacing| > 60 um", frames=30, fraction=0.7):
     """A stand-in step() reading; if not valid, the check `failed` fails (a beam-state one by default; a tuple: each
-    of them). `frames`: the tagged frames kept of each polarity (0: no beam)."""
+    of them). `frames`: the tagged frames kept of each polarity (0: no beam). `fraction`: the drive charge
+    fraction."""
     checks = {"|spacing| > 60 um": True, "+ frames >= 15": True}
     for check in (failed,) if isinstance(failed, str) else failed:
         checks[check] = valid
     record = {"valid": valid, "checks": checks, "polarity": {sign: {"frames": frames} for sign in "+-"},
-              "reading": {"spacing_um": spacing_um, "drive_sigma_z_um": sigma_z_um, "drive_charge_fraction": 0.7}}
+              "reading": {"spacing_um": spacing_um, "drive_sigma_z_um": sigma_z_um, "drive_charge_fraction": fraction}}
     return session.Reading(record, f"step_{next(COUNT)}.json", {}, [])
 
 
@@ -86,13 +88,14 @@ def test_only_the_latest_reading_keeps_its_frames(monkeypatch):
 
 
 def test_goals_kept_until_removed_or_replaced(monkeypatch, tmp_path):
-    """The goal store outlives the day: a goal recorded today is used tomorrow (its episode log in tomorrow's folder);
+    """The goal store outlives the shift: a goal recorded in one shift is used in the next (its episode log in the next
+    shift's folder);
     recording under its name replaces it; once removed, use_goal() refuses with the goals left."""
     goal = start(monkeypatch, fake(160.0))
-    monkeypatch.setattr(advise, "_day", lambda: tmp_path)                   # the next day's folder
+    monkeypatch.setattr(session, "SHIFT", "next")                           # the next shift's folder
     advise.step(None, 1100.0)
     advise.use_goal("A")
-    assert advise._episode["goal"] == goal and advise._episode["log"].parent == tmp_path
+    assert advise._episode["goal"] == goal and advise._episode["log"].parent == session.DATA / "next" / "logs"
     replaced = advise.record_goal("A")                                       # the last three: 152, 154, 160 um
     assert replaced["bunch_spacing"] == pytest.approx(155.333e-6, abs=1e-9) and list(advise._goals()) == ["A"]
     advise.remove_goal("A")
@@ -147,6 +150,70 @@ def test_reversed_bunches_are_held(monkeypatch, capsys):
     assert advise.values(advise._readings[-1]["reading"]) is None
     assert advise.propose() is None and "beam state (witness trailing)" in capsys.readouterr().out
     assert advise.record_goal("B")["bunch_spacing"] == pytest.approx(152e-6)            # the three before it
+
+
+def test_a_drop_in_the_drive_fraction_is_held(monkeypatch, capsys):
+    """A valid reading whose drive charge fraction is more than FRACTION_DROP below the median of the last
+    FRACTION_READINGS that passed (12-03: the energy cut in the drive's tail) is held as an acquisition fault: no
+    proposal, logged with the check, neither counted towards the alert nor resetting it, not in a goal, and no episode
+    starts on it. A reading that fails another check isn't in the median."""
+    start(monkeypatch, fake(fraction=0.71), fake(fraction=0.69), fake(valid=False, fraction=0.2), fake(fraction=0.55),
+          fake(fraction=0.62))
+    advise.propose()
+    made, counts = [], []
+    for _ in range(5):
+        advise.step(None, 1100.0)
+        if advise._readings[-1]["drop"]:
+            with pytest.raises(RuntimeError, match="latest reading is invalid"):
+                advise.use_goal("A")
+        made.append(advise.propose() is not None)
+        counts.append(advise.state()["beam_holds"])
+    assert made == [True, True, False, False, True] and counts == [0, 0, 1, 1, 0]
+    check = "drive fraction >= the median of the last 5 - 0.1 (0.550, median 0.700)"
+    assert f"hold, acquisition ({check})" in capsys.readouterr().out
+    held = [json.loads(line) for line in advise._episode["log"].read_text().splitlines() if '"held"' in line]
+    assert held[1]["failed"] == [check] and not held[1]["beam_state"] and held[0]["beam_state"]
+    assert advise._readings[6]["values"] is None and advise._readings[5]["drop"] is None
+    goal = advise.record_goal("B")
+    assert goal["readings"] == [advise._readings[i]["reading"].path for i in (3, 4, 7)]
+
+
+def test_slow_drift_in_the_drive_fraction_passes(monkeypatch):
+    """A drive charge fraction falling by 0.02 a step, 0.3 in all, is never held: the median follows it."""
+    feed(monkeypatch, *[fake(fraction=0.85 - 0.02 * i) for i in range(16)])
+    for _ in range(16):
+        advise.step(None, 1100.0)
+    assert all(r["values"] is not None for r in advise._readings)
+
+
+def test_no_drop_check_with_too_few_readings(monkeypatch):
+    """Until FRACTION_READINGS readings have passed (a new kernel) there is no check: a low fraction among them
+    passes and is in the median; an invalid reading doesn't count towards them."""
+    feed(monkeypatch, fake(fraction=0.8), fake(valid=False), fake(fraction=0.8), fake(fraction=0.5), fake(fraction=0.8),
+         fake(fraction=0.8), fake(fraction=0.65))
+    for _ in range(7):
+        advise.step(None, 1100.0)
+    assert [r["values"] is not None for r in advise._readings] == [True, False, True, True, True, True, False]
+    assert advise._readings[-1]["drop"].endswith("(0.650, median 0.800)")
+
+
+def test_the_median_follows_a_changed_split(monkeypatch, capsys):
+    """A drop that lasts (the laser's split changed, as by ops' waveplate) is held FRACTION_FOLLOW times in a row,
+    then the median follows it: the readings at the new fraction pass, and a drop below it is held again. A hold of
+    another kind in between neither counts nor breaks the run. A rise is never held. The follow is printed and logged."""
+    low = [fake(fraction=0.5) for _ in range(advise.FRACTION_FOLLOW)]
+    start(monkeypatch, fake(fraction=0.7), fake(fraction=0.7), *low[:5], fake(valid=False, failed="+ frames >= 15"),
+          *low[5:], fake(fraction=0.5), fake(fraction=0.52), fake(fraction=0.8), fake(fraction=0.35))
+    advise.propose()
+    made = []
+    for _ in range(2 + advise.FRACTION_FOLLOW + 1 + 4):
+        advise.step(None, 1100.0)
+        made.append(advise.propose() is not None)
+    assert made == [True] * 2 + [False] * (advise.FRACTION_FOLLOW + 1) + [True] * 3 + [False]
+    assert "10 readings in a row held for a drop; the median follows them" in capsys.readouterr().out
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    assert [e["fraction_follows"] for e in log if "fraction_follows" in e] == [[0.5] * advise.FRACTION_FOLLOW]
+    assert advise._readings[-1]["drop"].endswith("(0.350, median 0.500)")
 
 
 def test_alert_after_beam_state_holds(monkeypatch, capsys):
@@ -291,7 +358,7 @@ def test_proposals_use_the_session_settings(fresh, monkeypatch):     # noqa: F81
     monkeypatch.setattr(advise.policy(), "act", lambda inputs: np.array([1.0, -1.0]))
     p = advise.propose()
     assert p["step"] == pytest.approx([0.125, 0.15]) and p["change"] == pytest.approx([0.125, -0.15])
-    assert p["budget"] == [0.2, 1.5] and p["inputs"][-2:] == [0.5, 0.5]
+    assert p["budget"] == [0.2, pvs.WRITE["L2"]["budget"]] and p["inputs"][-2:] == [0.5, 0.5]
     advise.apply()
     advise.step(None, 1100.0)
     assert advise.propose()["change"] == pytest.approx([0.075, -0.15])         # 0.2 - 0.125 left on L1
@@ -419,6 +486,18 @@ def test_run_retries_holds(monkeypatch, capsys):
     assert advise.state()["beam_holds"] == 4 and "a watch goes on" in capsys.readouterr().out
 
 
+def test_run_retries_a_drop(monkeypatch):
+    """In run() a reading held for a drop in the drive fraction is retried like an acquisition hold: the schedule
+    goes on past it, it counts towards `retries` and never towards the alert."""
+    start(monkeypatch, fake(fraction=0.7), fake(fraction=0.7), fake(fraction=0.5), fake(fraction=0.7),
+          *[fake(fraction=0.5) for _ in range(3)])
+    assert advise.run(None, 1100.0, schedule=[("A", 3)]) == "the end of the schedule"
+    assert advise.run(None, 1100.0, retries=2) == "3 holds in a row"
+    assert advise._episode["n"] == 3 and advise.state()["beam_holds"] == 0
+    log = [json.loads(line) for line in advise._episode["log"].read_text().splitlines()]
+    assert [e["failed"][0][:14] for e in log if "held" in e] == ["drive fraction"] * 4
+
+
 def test_run_holds_on_a_step_that_raises(monkeypatch, capsys):
     """A step with no frames, or a TCAV or camera readback that didn't answer, is an acquisition hold in run(): logged,
     retried, counted towards `retries` (None: no limit), never towards the alert (12-02)."""
@@ -524,5 +603,41 @@ def test_pre_shift_record(replay, capsys):
     assert rows["S1EL (2145) mover x pot readback, mm"]["inside"] is True
     assert rows["S2ER (2335) mover x pot readback, mm"]["value"] == pytest.approx(0.9)
     assert rows["S2ER (2335) mover x pot readback, mm"]["inside"] is False
-    [saved] = advise._day().glob("session_*.json")
+    [saved] = session.folder("logs").glob("session_*.json")
     assert json.loads(saved.read_text())["entered"] == entered and "OUTSIDE" in capsys.readouterr().out
+
+
+def test_use_policy_switches_by_name_and_not_inside_an_episode(monkeypatch):
+    monkeypatch.setattr(advise, "POLICY", advise.POLICY)
+    monkeypatch.setattr(advise, "_policy", None)
+    first = advise.use_policy(advise.POLICY)
+    assert advise.use_policy(advise.POLICY) is first                     # the same name: nothing changes
+    with pytest.raises(FileNotFoundError):
+        advise.use_policy("no_such_policy")
+    assert advise.policy() is first                                      # a failed switch keeps the old policy
+    advise._episode = {"goal": "A"}
+    try:
+        with pytest.raises(RuntimeError):
+            advise.use_policy("another_policy")
+    finally:
+        advise._episode = None
+
+
+def test_goals_record_the_witness_length_and_a_policy_needing_it_refuses_old_goals(monkeypatch):
+    readings = [fake(150.0 + i) for i in range(3)]
+    for i, r in enumerate(readings):
+        r.record["reading"]["witness_sigma_z_um"] = 20.0 + i
+    feed(monkeypatch, *readings, fake(150.0), fake(151.0), fake(152.0))
+    for _ in range(3):
+        advise.step(None, 1100.0)
+    goal = advise.record_goal("A")
+    assert goal["witness_sigma_z"] == pytest.approx(21e-6)               # recorded whatever the policy's goals
+    for _ in range(3):                                                    # readings without a witness length
+        advise.step(None, 1100.0)
+    old = advise.record_goal("B")
+    assert "witness_sigma_z" not in old
+    manifest = dict(advise.policy().manifest)
+    manifest["goals"] = [dict(g, key="witness_sigma_z") if g["key"] == "drive_sigma_z" else g for g in manifest["goals"]]
+    monkeypatch.setattr(advise.policy(), "manifest", manifest)
+    with pytest.raises(RuntimeError, match="record it again"):
+        advise.use_goal("B")

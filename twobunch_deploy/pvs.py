@@ -1,7 +1,8 @@
 """Every PV the package may read, and the few it may write (v2), as literal strings.
 
 PV names appear nowhere else in the package or the notebook (tests/test_read_only.py checks), so each
-stage's PR shows exactly which PVs it adds. Only actuate.py writes, and only what WRITE lists.
+stage's PR shows exactly which PVs it adds. Only actuate.py writes (what WRITE, MOVER_AXES and STRENGTHS list) and
+slicescan.py (the jaws and event definitions in SLICE_WRITE).
 """
 
 # The RAW plugin's array: the camera driver's output (port PS107) with no plugin in between, the same arrays
@@ -36,6 +37,24 @@ CAMERA_SETTINGS = {
 # timestamped with the pulse: every camera frame (10 Hz) has its own.
 TCAV_AMPLITUDE = "TCAV:LI20:2400:A"
 TCAV_PHASE = "TCAV:LI20:2400:P"
+# The XTCAV's enable (an enum: 0 Disabled, 1 Enabled) and phase setpoint (deg), which Ryan Loney's toggler writes at
+# each switch: enable 0 turns the TCAV off for the beam and 1 back on, and the setpoint gives the polarity. Monitored
+# during each capture, where their updates time the switches (acquire.switch_tags). Both answered on srv01 on 11-02
+# (data/srv01/2026-11-02_S4/tcav_pv_check.txt) and 12-15, on ioc-li20-rf01 like the readbacks.
+TCAV_ENABLE = "TCAV:LI20:2400:C_1_TCTL"
+TCAV_PHASE_SETPOINT = "TCAV:LI20:2400:PDES"
+# The toggler's other writes (12-17), which actuate's toggler makes as Ryan Loney's script does (XTCAV_toggler.py of
+# 11-02, his whole file compared 12-15): at each switch one call that takes the klystron off or onto beam code 10 (the
+# modulator's triggers; ops' slc_klys.deact / react), then the enable, the two feedback PADs' trigger delays and the
+# phase setpoint. The PADs trigger on the accelerate pulse while the TCAV is on and on the standby pulse while it is
+# off, so the LLRF settles before the next switch. At rest (the script's exit; read on srv01 on 11-02 and 12-15):
+# enable 0, the delays at accelerate, the setpoint +90, the klystron off the beam and the amplitude about 0.02 MV.
+TCAV_PAD_DELAYS = ("TCAV:LI20:2400:D_TDES", "TCAV:LI20:2400:K_TDES")
+TCAV_DELAYS_ON = (-1161, -682)      # ns: accelerate
+TCAV_DELAYS_OFF = (30690, 31300)    # ns: standby (the script's numbers; not yet seen live)
+TCAV_KLYSTRON_SERVICE = "KLYS:LI20:41:TACT"         # AIDA-PVA: VALUE 1 / 0 with BEAM 10
+TCAV_ON_BEAM = "FCUDKLYS:LI20:4:ONBEAM10.RVAL"      # 0 while the klystron is off the beam (the script's start test)
+TCAV_OFF_S, TCAV_ON_S = 2.0, 4.0    # the script's cycle: off, -90, off, +90
 
 # L1: the LI11 klystrons 11 and 21. Monitored during each step's capture. FAST_PACTBR and FAST_AACTBR are the
 # phase and amplitude readbacks the DAQ records as FB:FAST_PACT and FB:FAST_AACT: BSA PVs, read at beam rate with the
@@ -182,6 +201,8 @@ SLOW = {
     "WPLT:HT10:100:WPB_ANGLE": "laser heater waveplate B, deg",
     "WPLT:HT10:950:VHC_ANGLE": "laser heater VHC waveplate, deg",
     "LHDL:HT10:310:LHDL_MOTR": "laser heater delay line, mm",
+    "PSDL:LT10:250:TACT": "UV laser pulse-stacker delay (drive to witness), readback, ps",     # answered 12-14
+    "PSDL:LT10:250:TDES": "UV laser pulse-stacker delay, setpoint, ps",                        # (124.5 ps)
     "WATR:IN10:1:RFG_CHW_TMP": "RF gun chilled water out, deg F",
     "WATR:IN10:1:RFG_HX_TMP": "RF gun heat exchanger out, deg F",
     "WATR:IN10:1:RFG_SUP_TMP": "RF gun water supply, deg F",
@@ -268,10 +289,58 @@ MULTIKNOB_SERVICE = "MKB:VAL"
 MULTIKNOB = "l2_phase"                  # its name as ops pass it to the wrapper, which sends it as is (Zack, 11-06)
 MULTIKNOB_MOVES = ["LI12:SBST:1:PDES", "LI13:SBST:1:PDES", "LI14:SBST:1:PDES"]
 # Per kind: the largest single write at a step setting of 1 (one policy action, deg) and the default net move allowed
-# per armed session (deg; the first sessions', 11-06 plan). arm() takes the session's budget and step setting: the
-# largest write is then the step here times the setting, which stays within STEP_SCALE (the trained range; 11-26).
-WRITE = {"L1": {"step": 0.25, "budget": 1.0}, "L2": {"step": 0.3, "budget": 1.5}}
+# per armed session (deg): the trained maximum, 3 / 4 deg, the holds' budget on 12-03/04, "safe and comfortable"
+# (Ryan 12-14; 1 / 1.5 before). arm() takes the session's budget and step setting: the largest write is then the step
+# here times the setting, which stays within STEP_SCALE (the trained range; 11-26).
+WRITE = {"L1": {"step": 0.25, "budget": 3.0}, "L2": {"step": 0.3, "budget": 4.0}}
 STEP_SCALE = (0.3, 1.5)
+
+# Sextupole writes (12-17 design), made by actuate.py only. The movers: each axis's setpoint, which Zack's sextupole
+# GUI acts on in SERVER mode, and its pot readback (MOVERS above), which a write waits for. The strengths: four of
+# the BC20 sextupole supplies, trimmed to a BDES through the AIDA-PVA magnet service as ops' slc_mags.set_magnets
+# does (the service takes the names in its own order, LGPS:LI20:NNNN), each checked by its BACT.
+MOVER_AXES = {      # axis: (setpoint, pot readback), mm
+    "S1EL_x": ("SIOC:SYS1:ML00:AO551", "SIOC:SYS1:ML00:AO553"),
+    "S1EL_y": ("SIOC:SYS1:ML00:AO556", "SIOC:SYS1:ML00:AO558"),
+    "S2EL_x": ("SIOC:SYS1:ML00:AO501", "SIOC:SYS1:ML00:AO503"),
+    "S2EL_y": ("SIOC:SYS1:ML00:AO506", "SIOC:SYS1:ML00:AO508"),
+    "S2ER_x": ("SIOC:SYS1:ML00:AO516", "SIOC:SYS1:ML00:AO518"),
+    "S2ER_y": ("SIOC:SYS1:ML00:AO521", "SIOC:SYS1:ML00:AO523"),
+    "S1ER_x": ("SIOC:SYS1:ML00:AO566", "SIOC:SYS1:ML00:AO568"),
+    "S1ER_y": ("SIOC:SYS1:ML00:AO571", "SIOC:SYS1:ML00:AO573"),
+}
+S2_COMMON = ("S2EL_x", "S2ER_x")    # moved together they change BC20's R56: held fixed unless asked (Ryan 12-14)
+# The movers' cams (Zack 12-15): the GUI turns a mover's (x, y, roll) setpoint into three cam angles (sext_real2cams.m),
+# each an arcsine; when an argument leaves [-1, 1] the cams can't reach the point, and the GUI doesn't move that mover
+# and sets its "setpoint OK" flag to 0 (within ~0.35 s). x and y are the setpoints of MOVER_AXES, same origin. At roll 0
+# the cams reach |y| <= 1.588 mm and |x| + |y| <= 2.245 mm; a mrad of roll moves the edges by 0.1-0.3 mm. Sergei
+# Kladov's port of sext_real2cams.m (slicebpm_sergei tune_common.py, section 1c; actuate.cam_arguments), with
+# sext_init.m's constants, mm, the same for all four: cam radius R, lift L (1/16 in), half the cam 2-3 spacing S1, cam 1
+# to the cam 2-3 midpoint S2, bore to the cam axis C (vertical) and to the cam 2-3 midpoint A (horizontal), bore to the
+# V block B: formula and constants checked against sext_real2cams.m and sext_init.m on srv01 on 12-15. His archive
+# check of 11-20: S2ER y +1.10 with x at +1.16 was refused, 0.011 mm past cam 2. The roll setpoints (mrad; set in the
+# GUI, usually left alone) and the flags answered on srv01 on 12-15 (DESC "SEXT 2145 Roll setpoint", "SEXT 2145
+# setpoint OK", ...; the rolls read 0, the flags 1).
+CAM = {"R": 31.0, "L": 1.5875, "S1": 34.925, "S2": 290.5, "C": 282.0416, "A": 139.6238}
+CAM["B"] = CAM["C"] + CAM["S1"] - 2 ** 0.5 * CAM["R"]
+MOVER_ROLL = {"S1EL": "SIOC:SYS1:ML00:AO561", "S2EL": "SIOC:SYS1:ML00:AO511", "S2ER": "SIOC:SYS1:ML00:AO526",
+              "S1ER": "SIOC:SYS1:ML00:AO576"}
+MOVER_OK = {"S1EL": "SIOC:SYS1:ML00:AO531", "S2EL": "SIOC:SYS1:ML00:AO532", "S2ER": "SIOC:SYS1:ML00:AO533",
+            "S1ER": "SIOC:SYS1:ML00:AO534"}
+STRENGTHS = {       # magnet: (BDES, BACT, the magnet service's name), kG
+    "S1EL": ("LI20:LGPS:2145:BDES", "LI20:LGPS:2145:BACT", "LGPS:LI20:2145"),
+    "S2EL": ("LI20:LGPS:2165:BDES", "LI20:LGPS:2165:BACT", "LGPS:LI20:2165"),
+    "S2ER": ("LI20:LGPS:2335:BDES", "LI20:LGPS:2335:BACT", "LGPS:LI20:2335"),
+    "S1ER": ("LI20:LGPS:2365:BDES", "LI20:LGPS:2365:BACT", "LGPS:LI20:2365"),
+}
+MAGNET_SERVICE = "MAGNETSET:BDES"
+# Per kind (Ryan 12-14): the largest change of one axis or magnet in one write, the net change of each from where
+# the session armed, and (movers) the absolute setpoint limit, until Zack gives each mover's (the movers reach about
+# +-3 mm). Movers' reach: the cam lift (mm) the procedures keep in hand from the cams' edges (sextupoles' bounds and
+# calibration); a write is checked against the exact edge, so a point on a planned edge is always accepted (Sergei's
+# layering too).
+SEXT_WRITE = {"mover": {"step": 0.3, "budget": 1.0, "absolute": 2.0, "reach": 0.05},
+              "strength": {"step": 150.0, "budget": 300.0}}
 
 # PV name -> what it is and the stage that added it
 READ: dict[str, str] = {
@@ -279,8 +348,81 @@ READ: dict[str, str] = {
     **{name: f"DTOTR2 {what}" for name, what in CAMERA_SETTINGS.items()},
     TCAV_AMPLITUDE: "XTCAV amplitude readback, MV",
     TCAV_PHASE: "XTCAV phase readback, deg",
+    TCAV_ENABLE: "XTCAV enable (0 Disabled, 1 Enabled), written by the toggler",
+    TCAV_PHASE_SETPOINT: "XTCAV phase setpoint, deg, written by the toggler",
     **{name: f"{what}" for name, what in L1.items()},
     **{name: f"{what}" for name, what in L2.items()},
     **{name: f"{what}" for name, what in {**BLEN, **DRIFT, **MAGNETS}.items()},
     **{name: f"{what}" for name, what in {**BEAM, **SLOW}.items()},
+    **{bdes: f"sextupole {magnet} strength setpoint, kG" for magnet, (bdes, _, _) in STRENGTHS.items()},
+    **{roll: f"sextupole {magnet} mover roll setpoint, mrad" for magnet, roll in MOVER_ROLL.items()},
+    **{ok: f"sextupole {magnet} mover setpoint OK (0: the GUI refused one)" for magnet, ok in MOVER_OK.items()},
 }
+
+
+# Slice-BPM scans (12-17), slicescan.py: the jaw sweep, its BSA event definition and the signals it records. The names
+# are those Yiheng Ye's code read and wrote on srv01 on 12-04 (slicebpm2027_1204); the others answered on srv01 on 12-14
+# (to_srv01/sextupole_pv_check.py) but toroid 2452's. A scan records None for any that doesn't answer.
+# The BC20 collimator jaws, left 2085 and right 2086: their motor records' setpoint, readback, moving flag and speed.
+JAWS = {side: {field: f"COLL:LI20:{n}:MOTR.{field}" for field in ("VAL", "RBV", "MOVN", "VELO")}
+        for side, n in (("left", 2085), ("right", 2086))}
+# BSA event definitions, the slots Yiheng's bsa.py looks for a free one in: the name a user reserves one with (empty when
+# free), the pulses averaged per measurement, the measurements to take, on (1) / off (0), and the measurements taken.
+EDEF_SLOTS = range(1, 12)
+EDEF = {n: {field: f"EDEF:SYS1:{n}:{field}" for field in ("NAME", "AVGCNT", "MEASCNT", "CTRL", "CNT")}
+        for n in EDEF_SLOTS}
+# Recorded shot by shot, each from its BSA history buffer <name>HST<slot>: the BPMs his analysis uses (his BPM_PVS, in
+# its order), then the charge of each shot at the injector and in sector 20 and its pulse ID and time (names from the
+# LCLS BSA convention, as SLAC's edef package reads pulse IDs).
+SLICE_BPMS = {f"BPMS:LI20:{bpm}:{q}": f"BPM {bpm} {what}" for bpm in (3156, 3218, 2445)
+              for q, what in (("X", "x, mm"), ("Y", "y, mm"), ("TMIT", "charge, electrons"))}
+SLICE_SHOTS = {
+    "TORO:IN10:591:TMIT": "injector toroid, electrons",
+    "TORO:LI20:2040:TMIT": "sector 20 toroid, electrons",
+    "TORO:LI20:2452:TMIT": "toroid after BC20, electrons (none of its PVs answered on 12-14: recorded as None)",
+    "PATT:SYS1:1:PULSEID": "pulse ID",
+    "PATT:SYS1:1:SEC": "time stamp, seconds past the EPICS epoch",
+    "PATT:SYS1:1:NSEC": "time stamp, nanoseconds",
+}
+HISTORY = {n: {name: f"{name}HST{n}" for name in [*SLICE_BPMS, *SLICE_SHOTS]} for n in EDEF_SLOTS}
+# Checked before each scan (Yiheng's preflight_check; the TCAV's amplitude is TCAV_AMPLITUDE)
+BEAM_RATE = "EVNT:SYS1:1:BEAMRATE"
+BC20_FEEDBACK = "PHYS:SYS1:1:F2LFB_BC20E"
+# The BC20 sextupoles' supplies (S3EL and S3ER are two magnets each), named as in MAGNETS, and Q0D's
+SEXTUPOLES = {"S1EL": "LI20:LGPS:2145", "S2EL": "LI20:LGPS:2165", "S3EL": "LI20:LGPS:2195", "S3ER": "LI20:LGPS:2275",
+              "S2ER": "LI20:LGPS:2335", "S1ER": "LI20:LGPS:2365"}
+SEXTUPOLE_BDES = {name: f"{supply}:BDES" for name, supply in SEXTUPOLES.items()}
+SEXTUPOLE_BACT = {name: f"{supply}:BACT" for name, supply in SEXTUPOLES.items()}    # in MAGNETS
+Q0D = "LI20:LGPS:3141:BACT"             # in MAGNETS: the analysis's transport from BPM 3156 to 3218 needs it
+Q0D_BDES = "LI20:LGPS:3141:BDES"
+# Read once before each scan, never during it: the movers (MOVERS), the magnets (MAGNETS: Q0D, the final-focus quads
+# and correctors, the LI19 quads, the sextupoles' BACTs), L1's and L2's setpoints (SLICE_SETPOINTS), and these.
+SLICE_SLOW = {
+    Q0D_BDES: "Q0D supply setpoint, kG",
+    **{SEXTUPOLE_BDES[name]: f"sextupole {name} supply setpoint" for name in SEXTUPOLES},     # answered 12-14
+    "BPMS:LI20:2147:TMIT57": "BPM 2147 charge, Sergei Kladov's loss signal",                  # answered 12-14
+}
+SLICE_SETPOINTS = [*L1_SETPOINTS, *(n for n in L2 if n.endswith("PDES"))]
+# To read once before each scan when their names are confirmed (sextupole_pv_check.py): the BC20 quads, Q6E, the BC20
+# bend energy and the TCAV toggler's state.
+SLICE_SLOW_LATER: dict[str, str] = {}
+# The only PVs slicescan.py writes: the jaws' setpoints and speeds, and the event definitions' control PVs.
+SLICE_WRITE = [*(JAWS[side][field] for side in JAWS for field in ("VAL", "VELO")),
+               *(EDEF[n][field] for n in EDEF_SLOTS for field in ("NAME", "AVGCNT", "MEASCNT", "CTRL"))]
+# This section's names, all added to READ
+SLICE_READ = {
+    **{JAWS[side][field]: f"BC20 {side} jaw {what}" for side in JAWS for field, what in
+       (("VAL", "setpoint, mm"), ("RBV", "readback, mm"), ("MOVN", "moving (1)"), ("VELO", "speed, mm/s"))},
+    **{EDEF[n][field]: f"BSA event definition {n} {what}"
+       for n in EDEF_SLOTS for field, what in (("NAME", "name"), ("AVGCNT", "pulses averaged"),
+                                               ("MEASCNT", "measurements to take"), ("CTRL", "on / off"),
+                                               ("CNT", "measurements taken"))},
+    **{HISTORY[n][name]: f"BSA history, event definition {n}: {({**SLICE_BPMS, **SLICE_SHOTS})[name]}"
+       for n in EDEF_SLOTS for name in HISTORY[n]},
+    BEAM_RATE: "beam rate, Hz",
+    BC20_FEEDBACK: "BC20 energy feedback, 0 when off",
+    **SLICE_SLOW,
+}
+READ.update(SLICE_READ)
+READ.update({TCAV_PAD_DELAYS[0]: "XTCAV feedback PAD trigger delay, ns", TCAV_PAD_DELAYS[1]: "XTCAV diagnostic PAD "
+             "trigger delay, ns", TCAV_ON_BEAM: "XTCAV klystron on beam code 10 (0: no)"})

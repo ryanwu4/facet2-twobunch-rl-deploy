@@ -4,10 +4,13 @@
 - get(): one read of a scalar PV in pvs.READ; camera_settings(): the DTOTR2 camera's ROI, orientation, exposure,
   gain, pixel size, and where its array comes from and its size
 - updates(): every update of some scalar PVs while a block runs (the TCAV readbacks during frames())
-- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs())
+- describe(): one read of several PVs with their metadata (the magnets at each step, check_pvs()); describe_later()
+  the same in a thread of its own
+- arrays(): one read of several waveform PVs, every element (the BSA history buffers of a slice scan, slicescan.py)
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import time
 from typing import NamedTuple
@@ -47,22 +50,29 @@ def frames(seconds: float) -> list[Frame]:
     # A frame is larger than pyepics monitors by default, so the monitor is requested explicitly. DBE_VALUE
     # only: alarm-state changes would resend the current frame.
     pv = epics.PV(pvs.CAMERA, auto_monitor=epics.dbr.DBE_VALUE, callback=keep)
-    time.sleep(seconds)
-    pv.disconnect()
+    try:
+        time.sleep(seconds)
+    finally:    # also on an interrupt: on 12-03 a capture stopped by Ctrl-C kept its subscription, and every frame
+        pv.disconnect()     # after it (~25 MB/s) piled up in its list until the kernel died at ~40 GB, twice
     return got
 
 
 def get(name: str, as_string: bool = False):
     """One read of a scalar PV, without subscribing. Raises ValueError if the name isn't in pvs.READ, so
-    only reviewed PVs are read, and TimeoutError if the PV doesn't answer within 2 s.
+    only reviewed PVs are read, and TimeoutError if the PV doesn't answer within 2 s. A Ctrl-C during the read always
+    surfaces (actuate.sure_interrupt), so a loop of reads (a wait for the jaws or the pots) stops at it.
 
     as_string gives an enum's label (e.g. "Positive") instead of its index.
     """
+    from .actuate import sure_interrupt     # here: actuate imports this module
+
     if name not in pvs.READ:
         raise ValueError(f"{name} is not in pvs.READ")
-    pv = epics.PV(name, auto_monitor=False)
-    value = pv.get(timeout=2, as_string=as_string)
-    pv.disconnect()
+    with sure_interrupt():      # a Ctrl-C that lands while the PV object is deleted is dropped there: raised here
+        pv = epics.PV(name, auto_monitor=False)
+        value = pv.get(timeout=2, as_string=as_string)
+        pv.disconnect()
+        del pv
     if value is None:
         raise TimeoutError(f"no answer from {name}")
     return value
@@ -145,3 +155,36 @@ def describe(names: list[str]) -> dict:
     finally:
         for pv in channels:
             pv.disconnect()
+
+
+def arrays(names: list[str]) -> dict:
+    """One read of each waveform PV in `names`, without subscribing: {name: float array of the elements it holds now},
+    or {name: None} if it doesn't connect within 2 s of the call or then doesn't answer within 2 s. Raises ValueError
+    if a name isn't in pvs.READ. Connects to all of them at once, as describe() does, so names that don't exist cost
+    2 s in all.
+    """
+    for name in names:
+        if name not in pvs.READ:
+            raise ValueError(f"{name} is not in pvs.READ")
+    channels = [epics.PV(name, auto_monitor=False) for name in names]
+    deadline = time.time() + 2
+    try:
+        got = {}
+        for pv in channels:
+            value = None
+            if pv.wait_for_connection(timeout=max(0.0, deadline - time.time())):
+                value = pv.get(timeout=2, use_monitor=False)
+            got[pv.pvname] = None if value is None else np.atleast_1d(np.asarray(value, float))
+        return got
+    finally:
+        for pv in channels:
+            pv.disconnect()
+
+
+_reader = concurrent.futures.ThreadPoolExecutor(max_workers=1, initializer=epics.ca.use_initial_context)
+
+
+def describe_later(names: list[str]) -> concurrent.futures.Future:
+    """describe(names) in a thread of its own, attached to pyepics' initial context as the PV log's thread is, so the
+    reads overlap other work. Its result() waits for describe()'s dict (and raises what describe() raised)."""
+    return _reader.submit(describe, names)

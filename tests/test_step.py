@@ -6,6 +6,7 @@ are (conftest.py).
 """
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 import h5py
@@ -61,7 +62,7 @@ def two_bands(offset=0):
 
 
 def test_step_cut():
-    cut = screen.valley(two_bands().sum(axis=1)).cut
+    cut = screen.regions(two_bands()).cut
     assert screen.step_cut([two_bands()] * 2 + [np.zeros((300, 450))] * 2) == cut     # half have a valley
     assert screen.step_cut([two_bands()] + [np.zeros((300, 450))] * 2) is None   # fewer than half
     assert screen.step_cut([]) is None
@@ -79,19 +80,23 @@ def test_reading():
     assert r["spacing"] == pytest.approx(10 * 30.5e-6 / (2 * streak))
     assert r["drive_sigma_z"] == pytest.approx(plus[0]["var_d"] ** 0.5 / streak)
     assert r["drive_charge_fraction"] == pytest.approx(3200 / 3600) and r["edge_frac"] == 0 and r["cut_sens"] == 0
+    assert r["polarity_disagreement"] == pytest.approx(10 / 115)    # drive-witness offsets of 120 and 110 columns
     edge = two_bands(0)
     edge[100:105, 0:5] = 2.0                        # some of the -V drive within EDGE_BAND of the crop's edge
     r = screen.reading(plus, [screen.band_stats(edge, X, cut)] * 3, 1100.0)
     assert r["edge_frac"] == pytest.approx(50 / 3650)               # the larger of the two polarities'
 
 
+PLUS, MINUS = -70, -150     # two_bands offsets: the drive 40 columns right of the witness at +V, 40 left at -V
+
+
 def frames_for(read_tags, drop=None):
-    """Hand crops for read_step: each + frame is two_bands(80) (a spacing of 81 um at 1100 um/deg), each -
-    two_bands(0), each off frame the beam of tilted() without tilt, all with a dark level of 31 counts in the pixel
+    """Hand crops for read_step: each + frame is two_bands(PLUS) and each - two_bands(MINUS) (a spacing of 81 um at
+    1100 um/deg), each off frame the beam of tilted() without tilt, all with a dark level of 31 counts in the pixel
     rows; and the matching background."""
     background = np.zeros((300, 450))
     background[:screen.PIXEL_ROWS] = 31
-    image = {"+": 50 * two_bands(80), "-": 50 * two_bands(0), "off": tilted(0)}
+    image = {"+": 50 * two_bands(PLUS), "-": 50 * two_bands(MINUS), "off": tilted(0)}
     crops = np.stack([np.rint(background + image.get(t, 0)).astype("int16") for t in read_tags])
     return crops, np.array(read_tags, dtype=object), np.zeros(len(read_tags), bool) if drop is None else drop, \
         background
@@ -106,7 +111,7 @@ def test_read_step():
     r = screen.read_step(crops, tags, drop, background, X, 1100.0)
     assert all(r.checks.values()) and r.reference is not None
     kept = screen.shift_rows(screen.process(crops[22], background), r.reference.shifts)
-    assert r.cut == screen.valley(kept.sum(axis=1)).cut and np.array_equal(r.medians["+"], kept)
+    assert r.cut == screen.regions(kept).cut and np.array_equal(r.medians["+"], kept)
     assert r.reading["spacing"] == pytest.approx(80 * 30.5e-6 / (2 * 1100.0 / screen.UM_PER_DEG_RF))
     assert [s is not None for s in r.stats] == [t in ("+", "-") for t in tags]    # dropped frames too
     assert set(r.medians) == {"+", "-"}
@@ -114,7 +119,7 @@ def test_read_step():
     # frame corrected, none for neither
     off = screen.process(crops[0], background)
     assert r.x_rms[0] == screen.x_rms(off, X) < 0.15e-3 and r.intensity[0] == off.sum()
-    assert r.x_rms[22] == screen.x_rms(kept, X) > 1e-3 and r.x_rms[38] is r.intensity[38] is None
+    assert r.x_rms[22] == screen.x_rms(kept, X) > 3 * r.x_rms[0] and r.x_rms[38] is r.intensity[38] is None
     assert screen.x_rms(np.zeros((300, 450)), X) is None
 
     # 15 kept per polarity is enough, 14 not
@@ -130,7 +135,7 @@ def test_read_step():
     # faint - frames, 48,000 counts each: every check passes but the beam check
     faint = np.zeros((300, 450))
     faint[40:60, 100:120] = 40
-    faint[100:110, 200:240] = 80
+    faint[100:110, 50:90] = 80                      # the drive 40 columns left of the witness, as at -V
     faint_crops = np.stack([crops[0]] * 2 + [crops[22]] * 16 + [np.rint(background + faint).astype("int16")] * 16)
     faint_tags = np.array(["off"] * 2 + ["+"] * 16 + ["-"] * 16, dtype=object)
     r = screen.read_step(faint_crops, faint_tags, np.zeros(34, bool), background, X, 1100.0)
@@ -140,7 +145,24 @@ def test_read_step():
     # only off frames, as on parasitic beam: the reference is still built
     r = screen.read_step(crops[:2], tags[:2], drop[:2], background, X, 1100.0)
     assert r.reference is not None and r.cut is None and r.reading is None and r.medians == {}
-    assert [k for k, ok in r.checks.items() if not ok] == list(r.checks)[:2] + ["step cut"] + list(r.checks)[4:]
+    assert [k for k, ok in r.checks.items() if not ok] == [k for k in r.checks if not k.startswith("row-correction")]
+
+
+def test_read_step_polarities_must_agree(monkeypatch):
+    """The - frames' drive nearly on top of the witness (12-04 05:39: + 2.27 mm, - 0.06 mm): the offsets' sizes differ
+    by more than POLARITY_AGREE of their mean, and only that check fails. Offsets of 60 and 40 columns pass. (The
+    collapsed frames' synthetic bands are narrower than STREAKED_X_RMS, so all frames are read here.)"""
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)
+    tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
+    crops, tags, drop, background = frames_for(tags)
+    crops[2:18] = np.rint(background + 50 * two_bands(-50)).astype("int16")      # x_d - x_w: +60 columns
+    crops[18:] = np.rint(background + 50 * two_bands(-116)).astype("int16")      # -6 columns
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert r.reading["polarity_disagreement"] == pytest.approx(54 / 33)
+    assert [k for k, ok in r.checks.items() if not ok] == ["+ and - offsets agree within 0.5"]
+    crops[18:] = np.rint(background + 50 * two_bands(-150)).astype("int16")      # -40 columns
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert r.reading["polarity_disagreement"] == pytest.approx(20 / 50) and all(r.checks.values())
 
 
 def test_read_step_cut_polarity():
@@ -148,7 +170,7 @@ def test_read_step_cut_polarity():
     frames and cut_polarity="-" the - frames; both polarities' statistics use the cut taken."""
     tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
     crops, tags, drop, background = frames_for(tags)
-    crops[2:18] = np.rint(background + 50 * np.roll(two_bands(80), 10, axis=0)).astype("int16")
+    crops[2:18] = np.rint(background + 50 * np.roll(two_bands(PLUS), 10, axis=0)).astype("int16")
     plus = screen.read_step(crops, tags, drop, background, X, 1100.0)
     minus = screen.read_step(crops, tags, drop, background, X, 1100.0, cut_polarity="-")
     corrected = [screen.shift_rows(screen.process(crop, background), minus.reference.shifts) for crop in crops]
@@ -156,6 +178,24 @@ def test_read_step_cut_polarity():
     assert plus.cut == cut["+"] and minus.cut == cut["-"] and plus.cut != minus.cut
     assert minus.stats[2] == screen.band_stats(corrected[2], X, minus.cut)
     assert minus.stats[20] == screen.band_stats(corrected[20], X, minus.cut)
+
+
+def test_read_step_leaves_out_unstreaked_frames(monkeypatch):
+    """Frames tagged + but unstreaked, the off frames' beam (12-03/04: in the TCAV's off windows the phase readback
+    passes +-90): read_step reads the + and - frames whose beam x RMS is at least STREAKED_X_RMS, so the reading is the
+    streaked frames' alone. Read too, more of them than streaked ones would set the + median."""
+    tags = ["off"] * 2 + ["+"] * 16 + ["-"] * 16
+    crops, tags, drop, background = frames_for(tags)
+    clean = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    unstreaked = np.rint(background + tilted(0)).astype("int16")               # as the off frames
+    crops = np.concatenate([crops, [unstreaked] * 20])
+    tags = np.array([*tags, *["+"] * 20], dtype=object)
+    drop = np.zeros(len(tags), bool)
+    r = screen.read_step(crops, tags, drop, background, X, 1100.0)
+    assert all(r.x_rms[i] < screen.STREAKED_X_RMS <= r.x_rms[2] for i in range(34, 54))
+    assert r.kept == {"+": list(range(2, 18)), "-": list(range(18, 34))} and r.reading == clean.reading
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)
+    assert screen.read_step(crops, tags, drop, background, X, 1100.0).reading != clean.reading
 
 
 def test_step_figure():
@@ -169,7 +209,7 @@ def test_step_figure():
               "polarity": {"+": {"kept": 15, "dropped": 1, "x_d": 0.006, "x_w": 0.003, "x_d - x_w": 0.003,
                                  "witness_low": True}, "-": {"kept": 0, "dropped": 0}},
               "per_frame": {"pulse_id": [36 * i for i in range(len(tags))], "tag": tags.tolist(),
-                            "drop": drop.tolist(), "band_stats": r.stats,
+                            "drop": drop.tolist(), "band_stats": r.stats, "x_rms": r.x_rms,
                             "amplitude": [None if t == "unmatched" else 22.0 for t in tags],
                             "phase": [None if t == "unmatched" else 90.0 for t in tags],
                             "timestamp": [100 + 0.1 * i for i in range(len(tags))]}}
@@ -273,15 +313,38 @@ def v7_kept(ours, theirs):
     return kept
 
 
+def april_valley(projection):
+    """The April analysis's energy cut (online/features.valley_threshold): valley() with the NEAREST candidate peak as
+    the partner, where valley() takes the most prominent (12-03)."""
+    from scipy import ndimage, signal
+
+    p = ndimage.gaussian_filter1d(np.asarray(projection, float), 2.0)
+    peaks, _ = signal.find_peaks(p)
+    if len(peaks) < 2:
+        return screen.Valley(None, p, peaks, ())
+    prominence = signal.peak_prominences(p, peaks)[0]
+    top = peaks[np.argmax(prominence)]
+    side = np.sign(np.average(np.arange(len(p)), weights=np.clip(p, 0, None) + 1e-30) - top)
+    candidates = peaks[(np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())]
+    if len(candidates) == 0:
+        return screen.Valley(None, p, peaks, ())
+    low, high = sorted((int(top), int(candidates[np.argmin(np.abs(candidates - top))])))
+    return screen.Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (low, high))
+
+
 @needs_v7
 @pytest.mark.parametrize("run", ["TEST_15668", "E300_15671", "E300_15673"])
-def test_step_readings_equal_v7(yiheng, run):
+def test_step_readings_equal_v7(yiheng, run, monkeypatch):
     """Every step of the run through read_step with v7's inputs (DAQ background, the tags, the run's calibration at
-    30.5 um/px, no drop): the same cut, frame offsets and reading as online_replay_v7_noauto_2026-10-19.
+    30.5 um/px, no drop): the same cut, frame offsets and reading as online_replay_v7_noauto_2026-10-19, with v7's
+    energy cut rule on each frame's y projection (april_valley; the step cut itself departs from it, regions(), 12-03).
 
     v7 also dropped the frames whose energy-spectrum fit failed (xtcav.fit_dy_from_shot, which the reading doesn't
     use; v7's n_gate_fail): in those steps the frames v7 lacks are taken out before the reading is compared.
     """
+    monkeypatch.setattr(screen, "regions", lambda frame: april_valley(frame.sum(axis=1)))
+    monkeypatch.setattr(screen, "MIN_UNSTREAKED", 10 ** 9)          # v7 made the reference from every off frame
+    monkeypatch.setattr(screen, "STREAKED_X_RMS", 0.0)              # and read every + and - frame (12-14)
     v7 = json.loads((V7 / f"{run}.json").read_text())
     steps, step, background = daq_steps(*yiheng, run)
     streak = v7["cal_um_per_deg"] / screen.UM_PER_DEG_RF
@@ -339,6 +402,7 @@ def test_step(replay, tmp_path, monkeypatch):
     assert r.record["cut_row"] == expected.cut and r.record["checks"] == expected.checks
     assert r.record["reading"]["spacing_um"] == 1e6 * expected.reading["spacing"]
     assert r.record["reference"]["off_frames"] == list(tags).count("off")
+    assert all(r.record["polarity"][s]["frames"] == len(expected.kept[s]) for s in "+-")
     widths = [1e3 * w for w, t in zip(expected.x_rms, tags) if t == "off"]
     assert r.record["reference"]["off_x_rms_mm"] == {"median": np.median(widths), "max": max(widths)}
     for sign in ("+", "-"):
@@ -364,11 +428,47 @@ def test_step(replay, tmp_path, monkeypatch):
         assert r.record["beam"][name] == {"updates": 1, "median": value, "first": value, "last": value, "zeros": 0,
                                           "nans": 0, "sentinels": 0}
     assert r.record["magnets"] == magnet_values()
-    assert r.record["slow"] == SLOW_STAND_IN                      # read once before the capture
-    assert 0 < r.record["timing_s"]["read_before"] < r.record["timing_s"]["capture"]
+    assert r.record["slow"] == SLOW_STAND_IN                      # read once, while the frames were processed
+    assert 0 <= r.record["timing_s"]["reads_after_reading"] < r.record["timing_s"]["reading"]
     assert len(frames["timestamp"]) == len(frame_ids) and np.all(np.diff(frames["timestamp"]) > 0)
-    np.testing.assert_equal(json.loads(Path(r.path).read_text()), json.loads(json.dumps(r.record)))
-    saved = np.load(Path(r.path).with_suffix(".npz"))
+    assert r.path.startswith(f"{session.SHIFT}/steps/step_")                     # relative to DATA
+    np.testing.assert_equal(json.loads(session.local(r.path).read_text()), json.loads(json.dumps(r.record)))
+    session._npz_saving.result()                                  # written in the background
+    saved = np.load(session.local(r.path).with_suffix(".npz"))
     assert np.array_equal(saved["crops"], crops) and np.array_equal(saved["reference_shifts"], expected.reference.shifts)
     r.show()
-    assert Path(r.path).with_suffix(".png").stat().st_size > 0
+    assert session.local(r.path).with_suffix(".png").stat().st_size > 0
+
+
+@needs_daq
+def test_step_switches(replay, tmp_path, monkeypatch):
+    """step() with acquire.TAGS "switches" on the soft IOC, which serves the toggler's writes during the DAQ step
+    (soft_ioc.TOGGLER): the step reads the switch tags, which drop nothing and put the off windows off; its reading is
+    read_step's on them; the readback tags are recorded beside them."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    monkeypatch.setattr(acquire, "TAGS", "switches")
+    data, frame_ids = daq(0, None)
+    crops = np.stack([pil_crop(frame) for frame in data])
+    readbacks = tcav_readbacks()
+    tags = acquire.tag(*np.array([readbacks.get(p, (np.nan, np.nan)) for p in frame_ids]).T)
+    background = session.Background(screen.pedestal(crops), "pedestal", {})
+
+    replay("step")
+    r = session.step(background, 1100.0, seconds=19, drop_s=2.0)
+    frames = r.record["per_frame"]
+    enable = [(u.timestamp, u.value) for u in r.updates if u.name == pvs.TCAV_ENABLE]
+    assert enable[1:] == [(frames["timestamp"][i], v) for i, v in ((7, 1), (42, 0), (70, 1), (102, 0), (127, 1))]
+    switches = acquire.switch_tags(frames["timestamp"], r.updates, acquire.ON_GUARD, acquire.OFF_GUARD)
+    assert r.record["tagging"]["asked"] == r.record["tagging"]["used"] == "switches"
+    assert frames["tag"] == frames["switch_tag"] == switches.tolist()
+    assert not any(frames["drop"]) and frames["readback_tag"] == tags.tolist()
+    assert frames["readback_drop"] == acquire.dropped(frame_ids, tags, 2.0).tolist()
+    where = {t: [i for i, s in enumerate(switches) if s == t] for t in ("+", "-", "off")}
+    assert all(70 < i < 102 for i in where["+"]) and all(7 < i < 42 or i > 127 for i in where["-"])
+    assert all(i < 7 or 42 < i < 70 or 102 < i < 127 for i in where["off"])
+    assert len(where["off"]) > 4 * list(tags).count("off")
+    expected = screen.read_step(crops, switches, np.zeros(len(switches), bool), background.image,
+                                screen.x_positions(31.22), 1100.0)
+    assert r.record["checks"] == expected.checks and r.record["valid"]
+    assert r.record["reading"]["spacing_um"] == 1e6 * expected.reading["spacing"]
+    assert r.record["tagging"]["readback"] == dict(Counter(tags)) and r.record["tags"] == dict(Counter(switches))

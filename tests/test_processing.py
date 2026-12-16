@@ -7,7 +7,6 @@ files are (conftest.py).
 import importlib.util
 import json
 import sys
-from pathlib import Path
 
 import h5py
 import numpy as np
@@ -67,11 +66,55 @@ def test_valley_and_band_stats():
     offset = x[200:240].mean() - x[100:120].mean()
     assert stats == pytest.approx({
         "cut_row": valley.cut, "witness_low": True, "x_d": x[200:240].mean(), "x_w": x[100:120].mean(),
-        "var_d": x[200:240].var(), "frac_d": 3200 / 3600, "edge_frac": 0, "off_cut_hi": offset,
+        "var_d": x[200:240].var(), "var_w": x[100:120].var(), "frac_d": 3200 / 3600, "edge_frac": 0, "off_cut_hi": offset,
         "off_cut_lo": offset})
     # one band: no valley; a cut past every row: no witness band
     assert screen.valley(image[80:].sum(axis=1)).cut is None
     assert screen.band_stats(image, x, 299) is None
+
+
+def test_valley_partner_is_the_other_bunch():
+    """A hump inside the drive band, 5-10% of the drive's prominence, on the witness side (12-03): the cut goes between
+    the drive and the witness, the most prominent peak on that side, not between the drive and the nearer hump."""
+    y = np.arange(300.0)
+    projection = (100 * np.exp(-0.5 * ((y - 80) / 5) ** 2) + 12 * np.exp(-0.5 * ((y - 100) / 3) ** 2)
+                  + 40 * np.exp(-0.5 * ((y - 126) / 3) ** 2))
+    valley = screen.valley(projection)
+    assert any(abs(peak - 100) <= 2 for peak in valley.peaks)          # the hump is a peak, and a candidate
+    assert abs(valley.between[0] - 80) <= 1 and abs(valley.between[1] - 126) <= 1
+    assert 104 < valley.cut < 122
+
+
+def hump_frame():
+    """A processed frame like the streaked frames of 12-03: the drive (core at row 75) with its tail running down to row
+    106 and then along it, fading, so that the y projection has a hump at row 106, more prominent than the weak witness
+    at row 128, which is a region of its own 100 columns away. Returns the drive and the witness images."""
+    rows, columns = np.mgrid[0:300, 0:450].astype(float)
+    drive = 100 * np.exp(-0.5 * ((rows - 75) ** 2 + (columns - 250) ** 2) / 8 ** 2)
+    tail = [(row, 250.0) for row in np.arange(75, 106, 0.5)] + [(106.0, column) for column in np.arange(250, 190, -0.5)]
+    for k, (row, column) in enumerate(tail):
+        drive += (3 - 2 * k / len(tail)) * np.exp(-0.5 * ((rows - row) ** 2 + (columns - column) ** 2) / 3 ** 2)
+    witness = 25 * np.exp(-0.5 * ((rows - 128) / 3) ** 2 - 0.5 * ((columns - 150) / 6) ** 2)
+    return drive, witness
+
+
+def test_regions_split_the_bunches():
+    """The hump is part of the drive's region and the witness a region of its own: the cut goes between the hump and
+    the witness, where valley() cuts between the drive's core and the hump (12-03)."""
+    drive, witness = hump_frame()
+    image, x = drive + witness, screen.x_positions(30.5)
+    assert screen.valley(image.sum(axis=1)).cut < 100                     # inside the drive
+    cut = screen.regions(image)
+    assert 106 < cut.between[0] < cut.cut < cut.between[1] == 128
+    assert screen.band_stats(image, x, cut.cut)["frac_d"] == pytest.approx(drive.sum() / image.sum(), abs=1e-3)
+    flipped = screen.regions(image[::-1])                                 # the witness at lower rows
+    assert flipped.between[0] == 299 - 128 and abs(flipped.cut - (299 - cut.cut)) <= 1
+    # no cut: one bunch; no beam; a witness merging with the drive above half its peak
+    rows, columns = np.mgrid[0:300, 0:450].astype(float)
+    drive = 100 * np.exp(-0.5 * ((rows - 75) / 10) ** 2 - 0.5 * ((columns - 250) / 8) ** 2)
+    assert screen.regions(drive).cut is None and screen.regions(np.zeros((300, 450))).cut is None
+    merged = drive + 40 * np.exp(-0.5 * ((rows - 92) / 4) ** 2 - 0.5 * ((columns - 250) / 8) ** 2)
+    assert screen.regions(merged).cut is None
 
 
 def test_figures():
@@ -117,7 +160,9 @@ def test_process_equals_daq_classes(run):
 @pytest.mark.parametrize("run", ["TEST_15668", "E300_15673"])
 def test_band_stats_equal_features(run):
     """valley and band_stats against online/features.py on every 10th frame of each run, processed with the
-    step's pedestal: the same cut and the same numbers, with the frame's own cut and with the cut 7 rows off."""
+    step's pedestal: the same cut and the same numbers, with the frame's own cut and with the cut 7 rows off. The cut
+    differs only where valley() picks another partner peak (12-03), in frames with three or more peaks: 15% of these
+    frames (all tags) in E300_15673, whose step cuts it moves on 2 of the 24 valid steps, by 1 and 3 rows."""
     files = sorted((XTCAV / run / "images/DTOTR2").glob("*.h5"))
     if not files:
         pytest.skip(f"needs the DAQ run {XTCAV / run}")
@@ -125,7 +170,7 @@ def test_band_stats_equal_features(run):
     features = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(features)
     x = screen.x_positions(30.5)
-    found = 0
+    found = differ = 0
     for path in files:
         with h5py.File(path) as f:
             crops = np.stack([screen.trained_frame(r.ravel(), MODES["roi"]) for r in f["entry/data/data"][::10]])
@@ -133,7 +178,10 @@ def test_band_stats_equal_features(run):
         for crop in crops:
             processed = screen.process(crop, background)
             cut, _ = features.valley_threshold(processed.sum(axis=1))
-            assert screen.valley(processed.sum(axis=1)).cut == cut
+            ours = screen.valley(processed.sum(axis=1))
+            if ours.cut != cut:
+                differ += 1
+                assert cut is not None and ours.cut is not None and len(ours.peaks) >= 3
             if cut is None:
                 continue
             found += 1
@@ -143,6 +191,7 @@ def test_band_stats_equal_features(run):
                 if ours is not None:
                     np.testing.assert_equal({k: ours[k] for k in theirs}, theirs)
     assert found > 100
+    assert differ <= 0.2 * found
 
 
 @needs_daq
@@ -155,9 +204,10 @@ def test_backgrounds(replay, tmp_path, monkeypatch):
     assert np.array_equal(taken.image, crops.mean(axis=0))
     assert taken.record["camera"] == MODES["srv01"] and taken.record["frames"] == 30
     assert taken.record["frame_max"] == [int(c.max()) for c in crops]
-    saved = np.load(taken.path)
+    assert taken.path.startswith(f"{session.SHIFT}/backgrounds/background_")   # relative to DATA
+    saved = np.load(session.local(taken.path))
     assert np.array_equal(saved["crops"], crops) and saved["pulse_id"].tolist() == frame_ids
-    assert Path(taken.path).with_suffix(".png").stat().st_size > 0
+    assert session.local(taken.path).with_suffix(".png").stat().st_size > 0
     loaded = session.load_background(taken.path)
     assert np.array_equal(loaded.image, taken.image) and loaded.record == taken.record and loaded.path == taken.path
 
@@ -184,9 +234,9 @@ def test_peek(replay, tmp_path, monkeypatch):
     assert summary["tcav"] == {"tag": tags[-1], "amplitude": readbacks[summary["pulse_id"]][0],
                                "phase": readbacks[summary["pulse_id"]][1]}
     processed = screen.process(pil_crop(data[frame_ids.index(summary["pulse_id"])]), background.image)
-    cut = screen.valley(processed.sum(axis=1)).cut
+    cut = screen.regions(processed).cut
     assert summary["band_stats"] == (None if cut is None else screen.band_stats(processed, screen.x_positions(30.5), cut))
-    [record] = tmp_path.glob("*_S3/peek_*.json")
+    [record] = tmp_path.glob("*/tests/peek_*.json")
     assert json.loads(record.read_text()) == summary
     assert record.with_suffix(".png").stat().st_size > 0
 
@@ -205,7 +255,7 @@ def test_processing_test(replay, tmp_path, monkeypatch):
     x = screen.x_positions(30.5)
     for background, got in zip(backgrounds, summary["backgrounds"]):
         processed = [screen.process(c, background.image) for c in crops]
-        cuts = [screen.valley(p.sum(axis=1)).cut for p in processed]
+        cuts = [screen.regions(p).cut for p in processed]
         stats = [screen.band_stats(p, x, c) for p, c in zip(processed, cuts) if c is not None]
         assert got["background"] == background.path and got["cut_found"] == len(stats) / 30
         assert got["intensity_median"] == np.median([p.sum() for p in processed])
@@ -216,7 +266,7 @@ def test_processing_test(replay, tmp_path, monkeypatch):
             assert got["median"] == {}
         assert 0 < got["processing_s"]["median"] <= got["processing_s"]["max"]
     assert [got["cut_found"] > 0 for got in summary["backgrounds"]] == [True, True, False]
-    [record] = tmp_path.glob("*_S3/processing_test_*.json")
+    [record] = tmp_path.glob("*/tests/processing_test_*.json")
     assert json.loads(record.read_text()) == summary
     saved = np.load(record.with_suffix(".npz"))
     assert np.array_equal(saved["crops"], crops) and saved["pulse_id"].tolist() == frame_ids

@@ -1,6 +1,7 @@
 """The policy's goals, episodes and proposals, and the approved cycle. Writes only through actuate's moves, so
 arm(), the limits, the budget and the ledger apply as to any write. Each episode's proposals and decisions go in its
-log, data/<date>_V2/episode_<HHMMSS_mmm>.jsonl. Goals are kept in data/goals.json until removed or replaced.
+log, logs/episode_<time>_<ms>.jsonl in the shift's folder (session.py). Goals are kept in data/goals.json until
+removed or replaced.
 
 A session (v2 plan, 11-06):
   pre_shift(entered)            the policy's envelope beside the live values and what the operator enters
@@ -24,22 +25,24 @@ bookkeeping (controller.py): a declined, expired, unanswered or shadow proposal 
 L2: the multiknob delta, not written below MIN_L2_MOVE and then 0). A proposal is clipped to the session's budget, as
 training's knob window clipped actions. An invalid reading gets no proposal and the episode doesn't advance (a hold).
 A reading with the witness ahead of the drive (negative spacing) is held too: the policy was trained only with it
-trailing. After ALERT_HOLDS holds in a row with a beam-state fault (the beam itself unreadable, not the
-acquisition) it alerts, and the operator decides; nothing is undone. Goals outside the policy's trained ranges are
+trailing. So is one whose drive charge fraction drops more than FRACTION_DROP below the recent median (the energy cut
+in the drive's tail, 12-03), as an acquisition fault; the median follows a lasting change. After ALERT_HOLDS holds in
+a row with a beam-state fault (the beam itself unreadable, not the acquisition) it alerts, and the operator decides;
+nothing is undone. Goals outside the policy's trained ranges are
 recorded with a warning. Each proposal logs the time since the reading the episode last advanced on. After
 the policy's episode length the episode restarts on the same goal.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 
-from . import actuate, controller, es, machine, pvs, screen, session, simplex
+from . import actuate, controller, es, machine, pvs, screen, session, simplex, slicescan
 
 POLICY = "nf_screen_full_s0"
 GOAL_READINGS = 3       # record_goal() averages this many valid readings
@@ -49,17 +52,26 @@ MIN_L2_MOVE = 0.02      # deg: a smaller L2 change isn't written (under the mult
 KINDS = {"L1PhaseSet": "L1", "L2PhaseSet": "L2"}
 ALERT_HOLDS = 3         # holds in a row with a beam-state fault before the alert
 BEAM_STATE = ("step cut", "|spacing|", "edge fraction", "witness trailing")   # checks that say the beam itself is
-                        # unreadable; the others (frames, row-correction reference, intensity) are acquisition faults.
+                        # unreadable; the others (frames, row-correction reference, intensity, the polarities'
+                        # agreement, the drive fraction's drop) are acquisition faults.
                         # A hold is a beam-state hold only if the step had its beam: MIN_FRAMES tagged frames of each
                         # polarity, a reference and the intensity. With no beam or no frames of a polarity the cut and
                         # spacing fail too, and a beam trip isn't our moves (12-02). (The frames checks count frames
                         # with band statistics, which merged bands don't have: they can't tell the two apart.)
 ACQUISITION_ERRORS = (TimeoutError, session.NoFrames)  # a step that raises one of these is an acquisition hold in run()
                         # (a TCAV or camera readback that didn't answer, no frames): no reading, take another step
+FRACTION_READINGS = 5   # a reading whose drive charge fraction is more than FRACTION_DROP below the median of the
+FRACTION_DROP = 0.1     # last FRACTION_READINGS that passed is held, as an acquisition fault: the energy cut in the
+FRACTION_FOLLOW = 10    # drive's tail (12-03). The split is the laser's, which our moves don't change. No check with
+                        # fewer (a new kernel); after FRACTION_FOLLOW such holds in a row the median follows them (the
+                        # split changed)
 
 _policy: controller.Policy | None = None
-_readings: list[dict] = []          # this kernel's step()s: the Reading, its features (None if invalid), the writes
-                                    # sent before and after it (actuate.writes)
+_readings: list[dict] = []          # this kernel's step()s: the Reading, its features (None if invalid or held for a
+                                    # drop), the drop's failed check, the writes sent before and after it
+                                    # (actuate.writes)
+_fractions: list[float] = []        # the drive charge fractions of the readings that passed, for the median
+_dropped: list[float] = []          # those held for a drop since the last that passed
 _episode: dict | None = None        # goal, the policy's inputs, the reading they are at, the last decision's outcome
 _proposal: dict | None = None       # the latest proposal
 
@@ -77,9 +89,42 @@ def policy() -> controller.Policy:
     return _policy
 
 
+def use_policy(name: str) -> controller.Policy:
+    """Run with the policy `name` (a folder in policies/) from now on, loaded and checked as policy() does. The same
+    name again changes nothing; another name is refused inside an episode (end_episode() first). The console's
+    settings cell calls it with POLICY."""
+    global POLICY, _policy
+    if name == POLICY and _policy is not None:
+        return _policy
+    if _episode is not None:
+        raise RuntimeError(f"an episode is running with {POLICY}: end_episode() before switching to {name}")
+    previous = POLICY, _policy
+    POLICY, _policy = name, None
+    try:
+        return policy()
+    except Exception:
+        POLICY, _policy = previous
+        raise
+
+
+@contextlib.contextmanager
+def policy_for(name: str):
+    """The policy `name` inside the with, the present one again after it: one block, or one trial, with another policy.
+    If an episode is still open at the end (Ctrl-C inside a trial) the policy stays, with the lines to run."""
+    home = POLICY
+    use_policy(name)
+    try:
+        yield
+    finally:
+        if _episode is None:
+            use_policy(home)
+        elif POLICY != home:
+            print(f"an episode is still open with {POLICY}: advise.end_episode(), then advise.use_policy({home!r})")
+
+
 def pre_shift(entered: dict) -> dict:
     """The policy's envelope (the ranges it was trained on) beside the live values, for the before-shift
-    checklist, saved as the session's record (data/<date>_V2/session_<HHMMSS>.json) and printed one line per item.
+    checklist, saved as the session's record (logs/session_<time>.json) and printed one line per item.
     Reads once: the TCAV amplitude, each magnet against TEST_15668's value (the 04-15 state the optics draws are about),
     each sextupole mover's pot readback against the trained offset, 2 s of camera frames for the beam rate, and the free
     disk where the records go (session.DATA). `entered` is what the operator enters, saved
@@ -123,22 +168,50 @@ def pre_shift(entered: dict) -> dict:
         print(f"{row['item']:<52} {str(row['trained']):<26} {row['value']!s:<24} {flag}")
     record = {"policy": POLICY, "envelope": envelope, "entered": entered, "table": table,
               "tcav": tcav, "magnets": magnets, "movers": movers, "pulse_id_steps": steps}
-    now = datetime.datetime.now()
-    (_day() / f"session_{now:%H%M%S}.json").write_text(json.dumps(record, indent=1, default=str) + "\n")
+    session.new_path("logs", "session", ".json").write_text(json.dumps(record, indent=1, default=str) + "\n")
     return record
 
 
 def step(background, streak_um_per_deg: float, seconds: float = 15, cut_polarity: str = "+") -> session.Reading:
     """session.step(), remembered for record_goal() and propose() with when it began and the writes sent before and
-    after it. Only the latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which
-    over a day's steps would fill the kernel's memory (12-02); the step's files on disk keep them all."""
+    after it. A valid reading with a drop in its drive charge fraction (_drop()) is held like an invalid one. Only the
+    latest reading keeps its median frames and PV updates (for show()): about 3 MB a step, which over a day's steps
+    would fill the kernel's memory (12-02); the step's files on disk keep them all."""
+    if slicescan.SCANNED and not slicescan.out_of_beam():    # a slice scan in this kernel left the jaws in (12-17)
+        print("the collimator jaws are in the beam: parking them before the LPS step")
+        if not slicescan.park():
+            raise RuntimeError("the jaws didn't reach park: no LPS step (move them out by hand, then step again)")
     before, began = actuate.writes, time.time()
     reading = session.step(background, streak_um_per_deg, seconds, cut_polarity=cut_polarity)
     if _readings:
         _readings[-1]["reading"] = _readings[-1]["reading"]._replace(medians={}, updates=[])
-    _readings.append({"reading": reading, "values": values(reading), "writes": (before, actuate.writes),
-                      "began": began})
+    entry = {"reading": reading, "values": values(reading), "drop": None, "writes": (before, actuate.writes),
+             "began": began}
+    if entry["values"] is not None:
+        entry["drop"] = _drop(entry["values"]["drive_charge_fraction"])
+        entry["values"] = None if entry["drop"] else entry["values"]
+    _readings.append(entry)
     return reading
+
+
+def _drop(fraction: float) -> str | None:
+    """The failed check if the drive charge fraction `fraction` is more than FRACTION_DROP below the median of the
+    last FRACTION_READINGS that passed, else None (also with fewer). After FRACTION_FOLLOW held in a row, the median
+    follows them first (printed, and logged in a running episode)."""
+    if len(_dropped) >= FRACTION_FOLLOW:
+        print(f"drive fraction: {len(_dropped)} readings in a row held for a drop; the median follows them")
+        if _episode is not None:
+            _log({"fraction_follows": list(_dropped)})
+        _fractions.extend(_dropped)
+        _dropped.clear()
+    median = float(np.median(_fractions[-FRACTION_READINGS:])) if len(_fractions) >= FRACTION_READINGS else None
+    if median is not None and fraction < median - FRACTION_DROP:
+        _dropped.append(fraction)
+        return (f"drive fraction >= the median of the last {FRACTION_READINGS} - {FRACTION_DROP} "
+                f"({fraction:.3f}, median {median:.3f})")
+    _fractions.append(fraction)
+    _dropped.clear()
+    return None
 
 
 def checks(reading: session.Reading) -> dict:
@@ -152,8 +225,21 @@ def values(reading: session.Reading) -> dict | None:
     if not all(checks(reading).values()):
         return None
     read = reading.record["reading"]
-    return {"bunch_spacing": 1e-6 * read["spacing_um"], "drive_sigma_z": 1e-6 * read["drive_sigma_z_um"],
-            "drive_charge_fraction": read["drive_charge_fraction"], "screen_valid_deployed": 1.0}
+    out = {"bunch_spacing": 1e-6 * read["spacing_um"], "drive_sigma_z": 1e-6 * read["drive_sigma_z_um"],
+           "drive_charge_fraction": read["drive_charge_fraction"], "screen_valid_deployed": 1.0}
+    if read.get("witness_sigma_z_um") is not None:
+        out["witness_sigma_z"] = 1e-6 * read["witness_sigma_z_um"]
+    return out
+
+
+GOAL_KEYS = ("bunch_spacing", "drive_sigma_z", "witness_sigma_z")    # recorded in every goal, for any policy
+
+
+LABELS = {"bunch_spacing": "spacing", "drive_sigma_z": "drive sigma_z", "witness_sigma_z": "witness sigma_z"}
+
+
+def _lengths(d: dict, keys) -> str:
+    return ", ".join(f"{LABELS.get(k, k)} {1e6 * d[k]:.1f} um" for k in keys if k in d)
 
 
 def record_goal(name: str) -> dict:
@@ -167,7 +253,9 @@ def record_goal(name: str) -> dict:
         raise RuntimeError(f"a write was sent between the last {GOAL_READINGS} valid readings: take more steps")
     goal = {"time": datetime.datetime.now().isoformat(timespec="seconds"),
             "readings": [r["reading"].path for r in valid],
-            **{g["key"]: float(np.mean([r["values"][g["key"]] for r in valid])) for g in policy().manifest["goals"]}}
+            **{k: float(np.mean([r["values"][k] for r in valid]))
+               for k in dict.fromkeys([g["key"] for g in policy().manifest["goals"]] + list(GOAL_KEYS))
+               if all(k in r["values"] for r in valid)}}
     goal["outside_training"] = _outside(goal)
     for line in goal["outside_training"]:
         print(f"warning: goal {name}: {line}; recorded, the operator decides")
@@ -184,7 +272,7 @@ def remove_goal(name: str) -> None:
     _save_goals(goals)
 
 
-def use_goal(name: str, controller: str = "mbrl") -> dict:
+def use_goal(name: str, controller: str = "mbrl", label: str | None = None) -> dict:
     """Start an episode on goal `name` (from the goal store) from the latest reading, which must be valid and taken
     with no write since: the policy's inputs with no history, as training's reset. Prints when the goal was recorded:
     whether an old goal still applies is the operator's call. Manual moves are refused until end_episode(); a running
@@ -195,12 +283,17 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
     trial of the December comparison, run and logged as the other two (Ryan 11-28).
     controller="simplex": Nelder-Mead proposes (simplex.py, ops 12-01) in the session's budget box like ES; its moves
-    may be longer than one write (apply() makes them in several), and once converged it parks on its best point."""
+    may be longer than one write (apply() makes them in several), and once converged it parks on its best point.
+    `label`: the plan's name for the trial's controller when it differs (plan.slew's "mbrl:<policy>"), recorded in the
+    log's first line for the monitor's view of the running trial."""
     global _episode, _proposal
     goals = _goals()
     if name not in goals:
         raise RuntimeError(f"no goal {name!r} (goals: {sorted(goals)}): record_goal() first")
     goal = goals[name]
+    missing = [g["key"] for g in policy().manifest["goals"] if g["key"] not in goal]
+    if controller == "mbrl" and missing:
+        raise RuntimeError(f"goal {name!r} has no {missing} (recorded before this policy's reading): record it again")
     latest = _latest()
     if latest["values"] is None:
         raise RuntimeError("the latest reading is invalid: an episode starts on a valid one")
@@ -212,12 +305,13 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     chosen, inputs = _proposer(controller, goal, latest["values"], net, budget, scale)
     _episode = {"name": name, "goal": goal, "controller": controller, "policy": chosen, "inputs": inputs,
                 "reading": latest, "proposed": False, "outcome": None, "n": 0, "beam_holds": 0,
-                "log": _day() / f"episode_{now:%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
+                "log": session.folder("logs") / f"episode_{now:%Y%m%d_%H%M%S}_{now.microsecond // 1000:03d}.jsonl"}
     _proposal = None
     actuate.episode = name
-    print(f"goal {name}, recorded {goal['time']}: spacing {1e6 * goal['bunch_spacing']:.1f} um, "
-          f"drive sigma_z {1e6 * goal['drive_sigma_z']:.1f} um")
+    print(f"goal {name}, recorded {goal['time']}: {_lengths(goal, [g['key'] for g in policy().manifest['goals']])}")
     return _log({"goal": name, "goal_record": goal, "step_scale": scale, "controller": controller,
+                 **({"label": label} if label else {}),
+                 "goals_of": POLICY,    # the policy whose goals every controller is scored on (the monitor reads it)
                  **_proposer_record(chosen), "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
 
 
@@ -455,6 +549,7 @@ def _hold(e: dict, latest: dict) -> None:
     beam itself is unreadable, in a step that had its beam (BEAM_STATE), counts towards the alert (a valid reading resets
     the count), at ALERT_HOLDS."""
     failed = [check for check, ok in checks(latest["reading"]).items() if not ok]
+    failed += [latest["drop"]] if latest["drop"] else []
     record = latest["reading"].record
     had_beam = (all(record.get("polarity", {}).get(sign, {}).get("frames", 0) >= screen.MIN_FRAMES for sign in "+-")
                 and not any(c == "row-correction reference" or c.startswith("beam: median intensity") for c in failed))
@@ -478,8 +573,9 @@ def _outside(goal: dict) -> list[str]:
     """Where the goal lies outside the policy's trained goal ranges (its envelope), and by how much."""
     envelope = policy().manifest.get("envelope", {})
     out = []
-    for key, span in (("bunch_spacing", "spacing_goal_m"), ("drive_sigma_z", "drive_sigma_z_goal_m")):
-        if span in envelope:
+    for key, span in (("bunch_spacing", "spacing_goal_m"), ("drive_sigma_z", "drive_sigma_z_goal_m"),
+                      ("witness_sigma_z", "witness_sigma_z_goal_m")):
+        if span in envelope and key in goal:
             lo, hi = envelope[span]
             if not lo <= goal[key] <= hi:
                 off = lo - goal[key] if goal[key] < lo else goal[key] - hi
@@ -511,7 +607,7 @@ def _limits() -> tuple[bool, np.ndarray, np.ndarray, list | None]:
     """Armed or not, and per control the net move, the budget and the step setting (None when 1 for both). Unarmed:
     nothing written, pvs.WRITE's budget, setting 1."""
     st = actuate.state()
-    if not st["armed"]:
+    if not st["armed"] or not all(k in st["write"] for k in pvs.WRITE):     # unarmed, or armed for sextupoles only
         return False, np.zeros(2), np.array([pvs.WRITE[k]["budget"] for k in pvs.WRITE]), None
     scale = [st["step_scale"][k] for k in pvs.WRITE]
     return (True, np.array([st["net"][k] for k in pvs.WRITE]), np.array([st["write"][k]["budget"] for k in pvs.WRITE]),
@@ -543,12 +639,6 @@ def _save_goals(goals: dict) -> None:
     (session.DATA / "goals.json").write_text(json.dumps(goals, indent=1) + "\n")
 
 
-def _day() -> Path:
-    path = session.DATA / f"{datetime.date.today():%Y-%m-%d}_V2"
-    path.mkdir(parents=True, exist_ok=True)
-    return path
-
-
 def _log(entry: dict) -> dict:
     """Append `entry` to the episode's log, with the time; returns it."""
     entry = {**entry, "time": datetime.datetime.now().isoformat(timespec="milliseconds")}
@@ -567,8 +657,8 @@ def _line(p: dict, e: dict) -> str:
     period = "" if p["period_s"] is None else f" | period {p['period_s']:.0f} s" + (
         f" (over the trained {longest:.0f} s)" if p["period_s"] > longest else "")
     return (f"proposal {p['proposal']} (episode step {p['episode_step']}, goal {e['name']}): "
-            f"spacing {1e6 * v['bunch_spacing']:.1f} um (goal {1e6 * g['bunch_spacing']:.1f}), "
-            f"drive sigma_z {1e6 * v['drive_sigma_z']:.1f} um (goal {1e6 * g['drive_sigma_z']:.1f}) | "
+            + ", ".join(f"{LABELS.get(k, k)} {1e6 * v[k]:.1f} um (goal {1e6 * g[k]:.1f})"
+                        for k in [q["key"] for q in policy().manifest["goals"]]) + " | "
             f"{change}{small} | net {net}{period}" + ("" if p["armed"] else " | shadow: not written")
             + "".join(f" | {k} moved by others {m:+.3f} deg since our last write" for k, m in p["external"].items()
                       if abs(m) > 1e-3))

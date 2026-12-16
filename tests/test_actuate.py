@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import epics
 import pytest
@@ -36,10 +35,13 @@ def fresh(replay, knob, tmp_path, monkeypatch):
         epics.caput(name, value, wait=True)
 
 
+BUDGET = {"L1": 1.0, "L2": 1.5}        # the first sessions' budget (11-06), which these tests' counts assume
+
+
 @pytest.fixture
 def armed(fresh):
-    first = actuate.arm("test")
-    yield fresh, Path(actuate.state()["ledger"]), first
+    first = actuate.arm("test", budget=BUDGET)
+    yield fresh, session.local(actuate.state()["ledger"]), first
 
 
 def lines(ledger):
@@ -68,8 +70,9 @@ def test_arm_refused_while_preq_moves(replay, knob, tmp_path, monkeypatch):
 @needs_daq
 def test_moves(armed):
     start, ledger, first = armed
-    assert first["start"] == start and first["armed"] == "test" and first["write"] == pvs.WRITE
-    assert json.loads(actuate.lock_path().read_text())["ledger"] == str(ledger)
+    assert first["start"] == start and first["armed"] == "test" and first["write"] == {k: {"step": pvs.WRITE[k]["step"], "budget": BUDGET[k]} for k in pvs.WRITE}
+    assert json.loads(actuate.lock_path().read_text())["ledger"] == session.relative(ledger)    # relative to DATA
+    assert ledger.parent == session.DATA / session.SHIFT / "logs"
     l1 = actuate.move_l1(0.1)
     l2 = actuate.move_l2(0.3)
     now = {n: machine.get(n) for n in SETPOINTS}
@@ -86,6 +89,30 @@ def test_moves(armed):
 
 
 @needs_daq
+def test_a_read_that_times_out_is_tried_again(armed, monkeypatch):
+    """A setpoint read behind a write that doesn't answer once or twice (12-15 rehearsal: the write stayed pending and
+    every undo refused): tried again, the write done, its undo too. Three times: the timeout, the write pending."""
+    start, ledger, _ = armed
+    real, silent = machine.get, []
+
+    def get(name, as_string=False):
+        if silent and name == pvs.MULTIKNOB_MOVES[0]:
+            silent.pop()
+            raise TimeoutError(f"no answer from {name}")
+        return real(name, as_string=as_string)
+
+    monkeypatch.setattr(machine, "get", get)
+    real_turn = actuate.turn_knob
+    monkeypatch.setattr(actuate, "turn_knob", lambda delta: (real_turn(delta), silent.extend([1, 1]))[0])
+    assert actuate.move_l2(0.3)["state"] == "done" and not silent
+    assert [e["state"] for e in actuate.undo_all()] == ["done"] and actuate.state()["pending"] == []
+    monkeypatch.setattr(actuate, "turn_knob", lambda delta: (real_turn(delta), silent.extend([1, 1, 1]))[0])
+    with pytest.raises(TimeoutError, match="no answer"):
+        actuate.move_l2(0.3)
+    assert lines(ledger)[-1]["state"] == "pending"
+
+
+@needs_daq
 def test_session_settings(fresh):
     """arm() takes the session's budget and step setting: the largest write is the 1x step times the setting, the net
     move stays within the budget, and both are in the ledger's first line. A setting outside pvs.STEP_SCALE, or an
@@ -95,7 +122,8 @@ def test_session_settings(fresh):
     with pytest.raises(ValueError, match="kinds"):
         actuate.arm("test", budget={"l1": 1.0})
     first = actuate.arm("test", budget={"L1": 0.5}, step_scale={"L2": 1.5})
-    assert first["write"] == {"L1": {"step": 0.25, "budget": 0.5}, "L2": {"step": pytest.approx(0.45), "budget": 1.5}}
+    assert first["write"] == {"L1": {"step": 0.25, "budget": 0.5},
+                              "L2": {"step": pytest.approx(0.45), "budget": pvs.WRITE["L2"]["budget"]}}
     assert first["step_scale"] == {"L1": 1.0, "L2": 1.5} and actuate.state()["write"] == first["write"]
     actuate.move_l2(0.45)
     with pytest.raises(ValueError, match="one step"):
@@ -104,7 +132,7 @@ def test_session_settings(fresh):
     actuate.move_l1(0.25)
     with pytest.raises(ValueError, match="budget"):
         actuate.move_l1(0.01)
-    ledger = Path(actuate.state()["ledger"])
+    ledger = session.local(actuate.state()["ledger"])
     actuate._session = None                     # the session dies; a new one at the default limits takes over
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
@@ -231,7 +259,7 @@ def test_staircase(armed, monkeypatch):
         assert abs(m["hold_after"][name] - m["hold_before"][name] - m["delta"]) < 1e-6
     now = {n: machine.get(n) for n in pvs.L1_SETPOINTS}
     assert all(abs(now[n] - start[n]) < 1e-6 for n in now)
-    [record] = session.DATA.glob("*_V2/staircase_L1_*.json")
+    [record] = session.DATA.glob("*/tests/staircase_L1_*.json")
     assert json.loads(record.read_text()) == json.loads(json.dumps(summary))
     assert record.with_suffix(".npz").exists()
 
@@ -260,7 +288,7 @@ def test_external_l1_moves_logged_and_kept(fresh):
         epics.caput(name, machine.get(name) + 0.2, wait=True)
     assert actuate.external_moves()["L1"] == pytest.approx(0.2, abs=1e-6)
     actuate.move_l1(0.1)
-    ledger = Path(actuate.state()["ledger"])
+    ledger = session.local(actuate.state()["ledger"])
     external = [e for e in lines(ledger)[1:] if e["state"] == "external"]
     assert len(external) == 1 and external[0]["write"] is None and external[0]["kind"] == "L1"
     for name in pvs.L1_SETPOINTS:
@@ -270,3 +298,88 @@ def test_external_l1_moves_logged_and_kept(fresh):
     for name in pvs.L1_SETPOINTS:
         assert machine.get(name) == pytest.approx(start[name] + 0.2, abs=1e-6)
     assert actuate.state()["net"]["L1"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_reversed_across_layouts(tmp_path, monkeypatch):
+    """A write counts as reversed whether the undo line names its ledger relative to DATA (12-06 on, from a shift's
+    logs/) or by the absolute path a day folder's ledger recorded before 12-06; and with DATA reached through a
+    symlink."""
+    monkeypatch.setattr(session, "DATA", tmp_path)
+    undone = tmp_path / "2026-12-03_V2" / "ledger_100000.jsonl"
+    old = tmp_path / "2026-12-03_V2" / "ledger_110000.jsonl"
+    new = tmp_path / "2027-01-10_mbrl" / "logs" / "ledger_20270110_090000.jsonl"
+    new.parent.mkdir(parents=True)
+    undone.parent.mkdir()
+    undone.write_text("{}\n")
+    old.write_text("{}\n" + json.dumps({"state": "done", "undo": {"ledger": str(undone), "write": 1}}) + "\n")
+    new.write_text("{}\n" + json.dumps({"state": "done", "undo": {"ledger": "2026-12-03_V2/ledger_100000.jsonl",
+                                                                   "write": 2}}) + "\n"
+                   + json.dumps({"state": "done", "undo": None}) + "\n")
+    assert actuate._reversed(undone.resolve()) == {1, 2}
+    shifted = new.parent / "ledger_20270110_080000.jsonl"                    # a shift's ledger, undone from the same shift
+    shifted.write_text("{}\n")
+    with open(new, "a") as f:
+        print(json.dumps({"state": "done", "undo": {"ledger": session.relative(shifted), "write": 3}}), file=f)
+    link = tmp_path.parent / f"{tmp_path.name}_link"
+    link.symlink_to(tmp_path)
+    monkeypatch.setattr(session, "DATA", link)
+    assert actuate._reversed(shifted.resolve()) == {3} and actuate._reversed(undone.resolve()) == {1, 2}
+
+
+def test_sure_interrupt():
+    """A Ctrl-C dropped inside the block (as pyepics's PV.__del__ drops it) is raised at the block's end; one that
+    surfaced is raised as it was; nothing pressed, nothing raised; the handler is put back."""
+    import signal
+
+    handler = signal.getsignal(signal.SIGINT)
+    after = []
+    with pytest.raises(KeyboardInterrupt, match="dropped"):
+        with actuate.sure_interrupt():
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(1)
+            except KeyboardInterrupt:
+                pass
+            after.append("the block went on")
+    assert after and signal.getsignal(signal.SIGINT) is handler
+    with pytest.raises(KeyboardInterrupt) as raised:
+        with actuate.sure_interrupt():
+            os.kill(os.getpid(), signal.SIGINT)
+            time.sleep(1)
+    assert "dropped" not in str(raised.value) and signal.getsignal(signal.SIGINT) is handler
+    with actuate.sure_interrupt(), actuate.held_interrupt():
+        pass
+
+
+def test_a_read_never_drops_a_ctrl_c(monkeypatch):
+    """machine.get(): a Ctrl-C that lands while the PV object is deleted, where pyepics drops it, is raised by the
+    read; inside a held write it is held to the write's end, and the read returns."""
+    import signal
+
+    class PV:           # pyepics's, with a Ctrl-C landing in its __del__
+        def __init__(self, name, auto_monitor):
+            pass
+
+        def get(self, timeout, as_string):
+            return 1.0
+
+        def disconnect(self):
+            pass
+
+        def __del__(self):
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(1)
+            except:     # noqa: E722 (as pyepics)
+                pass
+
+    monkeypatch.setattr(machine.epics, "PV", PV)
+    handler = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt, match="dropped"):
+        machine.get(pvs.TCAV_AMPLITUDE)
+    assert signal.getsignal(signal.SIGINT) is handler
+    read = []
+    with pytest.raises(KeyboardInterrupt, match="held"):
+        with actuate.held_interrupt():
+            read.append(machine.get(pvs.TCAV_AMPLITUDE))
+    assert read == [1.0] and signal.getsignal(signal.SIGINT) is handler

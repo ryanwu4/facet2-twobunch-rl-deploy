@@ -1,9 +1,10 @@
-"""One table per session day from its records, for the analysis after the run. Run here, on the records copied
-back (from_srv01.sh: the day's _V2 folder and its _S5 step folder); not on the host.
+"""One table per shift from its records, for the analysis after the run. Run here, on the records copied back
+(from_srv01.sh: the shift's folder); not on the host.
 
-    python tools/session_table.py data/srv01/2026-12-03_V2            # writes data/srv01/2026-12-03_V2/table.csv
+    python tools/session_table.py data/srv01/2027-01-10_mbrl        # writes data/srv01/2027-01-10_mbrl/table.csv
+    python tools/session_table.py data/srv01/2026-12-03_V2          # a day folder of the records before 12-06
 
-One row per event of the day's episode logs, in time order:
+One row per event of the shift's episode logs, in time order:
 - proposal: the reading (spacing, sigma_z), the goal, the policy's action, the change asked and clipped, the decision
   and what was applied, the net move, budget and step, the period since the last advance, the ledger writes that
   applied it, and from the step record of its reading: validity, the reading, frames kept per polarity, the median
@@ -27,9 +28,11 @@ CONTROLS = ("L1", "L2")
 
 
 def local(path: str, data: Path) -> Path:
-    """A path recorded on the host (<records directory>/<day>/<file>: the repo's data/ before 12-01, TWOBUNCH_DATA
-    since), under the copied-back data directory `data`, which holds the day folders."""
-    return data.joinpath(*Path(path).parts[-2:])
+    """A path a record holds, under the copied-back data directory `data`: a relative one (12-06 on) is relative to it;
+    an absolute one, recorded on the host before 12-06 (<records directory>/<day folder>/<file>: the repo's data/
+    before 12-01, TWOBUNCH_DATA since), is the same <day folder>/<file> in it."""
+    path = Path(path)
+    return data / path if not path.is_absolute() else data.joinpath(*path.parts[-2:])
 
 
 def step_fields(path: Path) -> dict:
@@ -68,12 +71,14 @@ def pairs(prefix: str, values) -> dict:
     return {f"{prefix}_{c}": v for c, v in zip(CONTROLS, values or [None, None])}
 
 
-def table(day: Path) -> list[dict]:
-    data = day.parent
-    ledger = [{**json.loads(line), "ledger": f.name} for f in sorted(day.glob("ledger_*.jsonl"))
+def table(folder: Path) -> list[dict]:
+    """The rows of a shift folder's logs (<shift>/logs/), or of a day folder's before 12-06 (<day>_V2/)."""
+    data = folder.parent
+    logs = folder / "logs" if (folder / "logs").is_dir() else folder
+    ledger = [{**json.loads(line), "ledger": f.name} for f in sorted(logs.glob("ledger_*.jsonl"))
               for line in f.read_text().splitlines()[1:]]
     rows = []
-    for log in sorted(day.glob("episode_*.jsonl")):
+    for log in sorted(logs.glob("episode_*.jsonl")):
         entries = [json.loads(line) for line in log.read_text().splitlines()]
         span = (entries[0]["time"], entries[-1]["time"])
         decided = {e["proposal"]: e for e in entries if "applied" in e}
@@ -114,12 +119,12 @@ def table(day: Path) -> list[dict]:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("day", type=Path, help="a copied-back <date>_V2 folder")
-    ap.add_argument("--out", type=Path, default=None, help="default: <day>/table.csv")
+    ap.add_argument("folder", type=Path, help="a copied-back shift folder, or a <date>_V2 folder from before 12-06")
+    ap.add_argument("--out", type=Path, default=None, help="default: <folder>/table.csv")
     a = ap.parse_args()
-    rows = table(a.day)
+    rows = table(a.folder)
     columns = list(dict.fromkeys(k for r in rows for k in r))
-    out = a.out or a.day / "table.csv"
+    out = a.out or a.folder / "table.csv"
     with open(out, "w", newline="") as f:
         writer = csv.DictWriter(f, columns)
         writer.writeheader()

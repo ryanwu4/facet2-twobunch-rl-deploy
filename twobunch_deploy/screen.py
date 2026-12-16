@@ -5,7 +5,9 @@ energy cut and the step reading.
 The frame processing and the step reading re-implement the parts of Yiheng Ye's XTCAV analysis (xtcav.py:
 preprocess_shot, process_noisy_image, the row correction) and of twobunch-s2e-rl's online/features.py (valley_threshold,
 band_stats, step_cut, step_features) that the deployed analysis uses (scripts/xtcav_online_replay.py, v7 settings).
-Tests check them against both on DAQ frames, and the step readings against the v7 replay.
+Tests check them against both on DAQ frames, and the step readings against the v7 replay. The departures are the
+energy cut, found from the bunches' regions in the image (regions(), 12-03), and that only streaked + and - frames are
+read (STREAKED_X_RMS, 12-14).
 """
 from __future__ import annotations
 
@@ -38,15 +40,41 @@ SENS_ROWS = 2       # rows: the cut-sensitivity offsets move the cut by this muc
 
 # The row correction (xtcav.py's build_off_reference, fit_row_distortion, compute_distortion_shifts, apply_row_shift)
 ROW_SIGNAL = 0.005  # a row of the off reference is fitted if it holds more than this fraction of its intensity
+UNSTREAKED_X_RMS = 0.6e-3    # m: an off frame goes into the reference only if its beam's x RMS is below this, i.e.
+                            # unstreaked (0.2-0.4 mm on 12-03). Frames tagged off in the TCAV's on/off transitions are
+                            # partly streaked (0.6-4.4 mm), and their streaked light made rows of the reference fit at the
+                            # crop's edge, which smeared the drive and read sigma_z 60-155 um (12-03)
+MIN_UNSTREAKED = 3          # with fewer unstreaked off frames than this, all of them are used
+STREAKED_X_RMS = 0.35e-3    # m: a + or - frame is read only if its beam's x RMS (row-corrected) is at least this, i.e.
+                            # streaked. In the off windows the phase readback passes +-90 while the beam is unstreaked,
+                            # so frames there get tagged + or - (12-03/04: 15% of the + frames read, 5% of the -; they
+                            # read a spacing near 0, read it 1.6 um low (median; up to 22 um) and made 7 of the
+                            # 14 steps whose + and - offsets disagreed). They read 0.15-0.3 mm (99.6% under 0.35 mm).
+                            # Streaked frames read ~1.2 mm, but only 0.42 mm at the smallest valid spacing of 12-03/04
+                            # (67 um; 0.38 mm at 10% less streak) and in April's E331 runs, so 0.6 mm would drop them
+MAX_SHIFT_SPAN = 90         # columns: a valid reading's reference shifts its rows by a span of at most this. On 12-03,
+                            # 95 % of the steps spanned 47 or less and every broken reference 123-258
 
 # The step reading (online/features.py's step_cut and step_features, with xtcav_online_replay.py's settings)
 MIN_FRAMES = 15                 # kept frames with band statistics per polarity (the policy's training drew 15-35)
 SPACING_FLOOR = 60e-6           # m: a valid reading's |spacing| is above this
 EDGE_MAX = 0.01                 # a valid reading's edge fraction is below this
+POLARITY_AGREE = 0.5            # a valid reading's + and - drive-witness offsets differ in size by at most this
+                                # fraction of their mean size. The streak flips their sign, not their size. On 12-03/04,
+                                # 1649 of 1715 valid steps differed by under 0.2, April's 43 by at most 0.23; the 9
+                                # above 0.5 read spacing 18-251 um low against their neighbours (05:39 12-04: + 2.27 mm,
+                                # - 0.06 mm, the controller's reading 105 um low)
 MIN_INTENSITY = 1e5             # counts: a valid reading's kept frames of each polarity have a median summed
                                 # intensity of at least this: beam on the screen (beam frames 5-9e5; without beam,
                                 # a pedestal leaves about 200 counts of noise, in which the valley rule finds cuts)
 UM_PER_DEG_RF = constants.c / 11.424e9 / 360 * 1e6     # um of z per degree of the X-band TCAV's phase
+
+# The energy cut from the bunches' regions in the image (regions(), 12-03)
+LEVEL_STEP = 0.02   # the level the regions are found above steps down by this fraction of the smoothed frame's maximum
+RESOLVED = 0.5      # the bunches are separate if the drive and witness regions merge below this fraction of the
+                    # witness's peak: resolved at its half maximum. Separate bunches merge at 0.07-0.28 of it (medians
+                    # per step, 12-03 and April's valid steps); TEST_15668's steps 23-28, where the bunches cross in
+                    # time and the spacing passes through 0, at 0.58-0.75
 
 
 def trained_frame(data: np.ndarray, camera: dict) -> np.ndarray:
@@ -131,15 +159,24 @@ class Valley(NamedTuple):
     cut: int | None         # the cut row; None if there is no valley
     smoothed: np.ndarray    # the y projection smoothed by a 2-row Gaussian
     peaks: np.ndarray       # rows of the smoothed projection's peaks
-    between: tuple          # the two peaks the cut lies between; () if there is no valley
+    between: tuple          # the two rows the cut lies between; () if there is no valley
 
 
 def valley(projection: np.ndarray) -> Valley:
-    """The training's energy cut on a processed frame's y projection (online/features.valley_threshold).
+    """The energy cut on a processed frame's y projection.
 
     Smooth the projection by a 2-row Gaussian. Take its most prominent peak and, on the side of the projection's
-    centre of mass, the nearest peak with at least 5% of that prominence. The cut is the row between them where
-    the smoothed projection is lowest.
+    centre of mass, the most prominent other peak with at least 5% of that prominence. The cut is the row between
+    them where the smoothed projection is lowest.
+
+    The step cut uses regions() instead (12-03); this 1D rule stays for the comparisons with the April analysis.
+
+    The April DAQ analysis (online/features.valley_threshold) took the nearest such peak instead. On 12-03 a hump
+    inside the drive band, 5-8% of the top prominence, was that nearest peak in up to 90% of the frames, and the cut
+    fell inside the drive: readings with the spacing up to 40 um low passed every check. The most prominent peak on
+    that side is the other bunch. The deployed policy trained on the bunches' true split (split: tags), so the
+    rule's only job is to find it. On the April runs the two rules give the same step cut on 41 of the 44 valid steps
+    (the other three move by 1-3 rows), and on 85-99% of the frames.
     """
     p = ndimage.gaussian_filter1d(np.asarray(projection, float), 2.0)
     peaks, _ = signal.find_peaks(p)
@@ -149,12 +186,54 @@ def valley(projection: np.ndarray) -> Valley:
     top = peaks[np.argmax(prominence)]
     centre = np.average(np.arange(len(p)), weights=np.clip(p, 0, None) + 1e-30)
     side = np.sign(centre - top)
-    candidates = peaks[(np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())]
-    if len(candidates) == 0:
+    candidate = (np.sign(peaks - top) == side) & (prominence >= 0.05 * prominence.max())
+    if not candidate.any():
         return Valley(None, p, peaks, ())
-    near = candidates[np.argmin(np.abs(candidates - top))]
+    near = peaks[candidate][np.argmax(prominence[candidate])]
     low, high = sorted((int(top), int(near)))
     return Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (int(top), int(near)))
+
+
+def regions(frame: np.ndarray) -> Valley:
+    """The energy cut on a processed frame, from the drive's and the witness's regions in the image.
+
+    Smooth the frame by a 2-pixel Gaussian and lower a level from its maximum in steps of LEVEL_STEP of it; the pixels
+    above a level form connected regions. At the level where the second-largest region holds the most intensity, the
+    largest region is the drive and the second the witness: the witness just before it merges with the drive. The
+    bunches are merged, and there is no cut, if no level splits the frame or if they merge at RESOLVED or more of the
+    witness's peak. The cut is the lowest point of the smoothed y projection (as in valley()) from the row where the
+    two regions meet to the witness's peak row.
+
+    On 12-03 the TCAV's energy kick piled the drive's tail into a hump in the y projection, a peak as prominent as the
+    witness's: valley() cut between the drive's core and the hump in up to 90% of the frames, and readings with the
+    drive fraction 0.53-0.68 and the spacing 20-40 um low passed every check. In the image the hump is part of the
+    drive's region, and the witness is a region of its own. The deployed policy trained on the bunches' true split
+    (split: tags), so the cut's only job is to find it.
+    """
+    image = ndimage.gaussian_filter(np.asarray(frame, float), 2.0)
+    p = ndimage.gaussian_filter1d(np.asarray(frame, float).sum(axis=1), 2.0)
+    peaks, _ = signal.find_peaks(p)
+    split, most = None, 0.0
+    for level in np.arange(1 - LEVEL_STEP, 0, -LEVEL_STEP) * image.max():
+        labels, n = ndimage.label(image > level)
+        if n > 1:
+            second = np.sort(ndimage.sum_labels(image, labels, np.arange(1, n + 1)))[-2]
+            if second > most:
+                split, most = level, second
+    if split is None:
+        return Valley(None, p, peaks, ())
+    labels, n = ndimage.label(image > split)
+    order = np.argsort(ndimage.sum_labels(image, labels, np.arange(1, n + 1))) + 1
+    drive, witness = (np.where(labels == order[k], image, 0.0) for k in (-1, -2))
+    if split >= RESOLVED * witness.max():
+        return Valley(None, p, peaks, ())
+    drive_rows, witness_rows = np.flatnonzero(drive.any(axis=1)), np.flatnonzero(witness.any(axis=1))
+    peak = int(np.argmax(witness.sum(axis=1)))
+    if peak > np.argmax(drive.sum(axis=1)):         # the witness at higher rows than the drive
+        low, high = int(min(drive_rows[-1], witness_rows[0])), peak
+    else:
+        low, high = peak, int(max(drive_rows[0], witness_rows[-1]))
+    return Valley(low + int(np.argmin(p[low:high + 1])), p, peaks, (low, high))
 
 
 def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
@@ -163,7 +242,7 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     with less intensity. `x` is each column's x (m, x_positions). None if a band is empty.
 
     Returns cut_row; witness_low (the witness is the rows up to the cut); x_d and x_w, the drive and witness x
-    centroids (m); var_d, the drive's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
+    centroids (m); var_d and var_w, the drive's and the witness's x variance (m^2); frac_d, the drive's fraction of the intensity; edge_frac,
     the fraction of the intensity within EDGE_BAND of the crop's x edges; off_cut_hi and off_cut_lo, x_d - x_w
     with the cut SENS_ROWS rows higher and lower (the witness on the same side).
     """
@@ -179,8 +258,10 @@ def band_stats(image: np.ndarray, x: np.ndarray, cut: int) -> dict | None:
     x_d = np.average(x, weights=drive_x)
     both_x = drive_x + witness_x
     k = max(1, int(round(EDGE_BAND / abs(float(x[1] - x[0])))))      # columns in an edge band
+    x_w = np.average(x, weights=witness_x)
     out = {"cut_row": int(cut), "witness_low": witness_low, "x_d": float(x_d),
-           "x_w": float(np.average(x, weights=witness_x)), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "x_w": float(x_w), "var_d": float(np.average((x - x_d) ** 2, weights=drive_x)),
+           "var_w": float(np.average((x - x_w) ** 2, weights=witness_x)),
            "frac_d": float(q_d / (q_d + q_w)),
            "edge_frac": float((both_x[:k].sum() + both_x[-k:].sum()) / max(both_x.sum(), 1e-30))}
     for key, shift in (("off_cut_hi", SENS_ROWS), ("off_cut_lo", -SENS_ROWS)):
@@ -244,10 +325,10 @@ def shift_rows(image: np.ndarray, shifts: np.ndarray) -> np.ndarray:
 
 def step_cut(frames: list[np.ndarray]) -> int | None:
     """The step's energy cut, for its +V and -V frames, from one polarity's frames (processed, row-corrected;
-    read_step's cut_polarity): the median of the frames' own valley cuts, rounded; None if fewer than half of them have
-    one (online/features.step_cut). The other polarity's own valley can lock onto another dip: the TCAV's energy kick
+    read_step's cut_polarity): the median of the frames' own cuts (regions()), rounded; None if fewer than half of them
+    have one (online/features.step_cut). The other polarity's own cut can lock onto another dip: the TCAV's energy kick
     changes sign with the polarity."""
-    cuts = [c for c in (valley(frame.sum(axis=1)).cut for frame in frames) if c is not None]
+    cuts = [c for c in (regions(frame).cut for frame in frames) if c is not None]
     if not cuts or 2 * len(cuts) < len(frames):
         return None
     return int(round(float(np.median(cuts))))
@@ -258,9 +339,12 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     statistic's median per polarity gives:
     - spacing: the drive-witness offsets' half-difference, (x_d - x_w at +V minus at -V) / 2 S;
     - drive_sigma_z: the square root of the mean of the two drive x variances, over |S| (screen resolution included);
+    - witness_sigma_z: the mean of the two polarities' median witness x RMS, over |S| (resolution included; the
+      definition of the 12-14 second-objective study, lps_second_objective/read_steps.py);
     - drive_charge_fraction: the mean of the two;
     - edge_frac: the larger of the two;
-    - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower.
+    - cut_sens: half the change in spacing between the cut SENS_ROWS rows higher and lower;
+    - polarity_disagreement: how much the sizes of the + and - offsets differ, over their mean size.
     The streak S, screen m per m of z, is the calibration `streak_um_per_deg` (at the pixel size of x) over
     UM_PER_DEG_RF; +V streaks by +S and -V by -S. Lengths in m.
     """
@@ -275,9 +359,13 @@ def reading(plus: list[dict], minus: list[dict], streak_um_per_deg: float) -> di
     lo = (median(plus, "off_cut_lo") - median(minus, "off_cut_lo")) / (2 * streak)
     return {"spacing": (offset_plus - offset_minus) / (2 * streak),
             "drive_sigma_z": float(np.sqrt(0.5 * (median(plus, "var_d") + median(minus, "var_d")))) / abs(streak),
+            "witness_sigma_z": 0.5 * (float(np.median([np.sqrt(s["var_w"]) for s in plus]))
+                                      + float(np.median([np.sqrt(s["var_w"]) for s in minus]))) / abs(streak),
             "drive_charge_fraction": 0.5 * (median(plus, "frac_d") + median(minus, "frac_d")),
             "edge_frac": max(median(plus, "edge_frac"), median(minus, "edge_frac")),
-            "cut_sens": 0.5 * abs(hi - lo)}
+            "cut_sens": 0.5 * abs(hi - lo),
+            "polarity_disagreement": abs(abs(offset_plus) - abs(offset_minus))
+            / max(0.5 * (abs(offset_plus) + abs(offset_minus)), 1e-30)}
 
 
 def x_rms(image: np.ndarray, x: np.ndarray) -> float | None:
@@ -300,6 +388,7 @@ class StepReading(NamedTuple):
     medians: dict                   # "+" and "-": the median of the polarity's kept frames, processed and corrected
     reading: dict | None            # reading() of the kept frames; None unless both polarities have one with stats
     checks: dict                    # what a valid reading needs, each True or False
+    kept: dict                      # "+" and "-": the frames read (tagged so, not dropped and streaked), by index
 
 
 def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background: np.ndarray, x: np.ndarray,
@@ -309,39 +398,48 @@ def read_step(crops: np.ndarray, tags: np.ndarray, drop: np.ndarray, background:
     2. the row-correction reference from the off frames (row_reference), and each + and - frame's rows shifted by it;
     3. the step's cut from the kept frames of `cut_polarity` (step_cut; "+" as the DAQ analysis, "-" where the
        session's TCAV sign pairing is reversed against E300's, as on E331), and each + and - frame's band
-       statistics at that cut;
+       statistics at that cut. Kept: not dropped, and streaked, its beam x RMS at least STREAKED_X_RMS (12-14);
     4. the reading from the kept frames with statistics (reading).
-    The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference, a cut,
-    |spacing| above SPACING_FLOOR and the edge fraction below EDGE_MAX (these two v7's own rule), and beam: each
-    polarity's kept frames have a median summed intensity of at least MIN_INTENSITY. Without a reference the + and -
-    frames are read uncorrected, and the reading is invalid.
+    The reading is valid if all its checks pass: at least MIN_FRAMES such frames per polarity, a reference whose row
+    shifts span at most MAX_SHIFT_SPAN columns, a cut, |spacing| above SPACING_FLOOR and the edge fraction below
+    EDGE_MAX (these two v7's own rule), the + and - offsets' sizes within POLARITY_AGREE of each other (12-04), and
+    beam: each polarity's kept frames have a median summed intensity of at least MIN_INTENSITY. Without a reference the
+    + and - frames are read uncorrected, and the reading is invalid. The reference is made from the unstreaked off
+    frames (beam x RMS below UNSTREAKED_X_RMS), or from all of them if fewer than MIN_UNSTREAKED are (v7 used all;
+    12-03).
 
     `crops` are the hand crops, `tags` and `drop` from acquire, `x` each column's x (m, x_positions) and
     `streak_um_per_deg` the TCAV calibration at x's pixel size.
     """
     processed = {i: process(crop, background) for i, (crop, t) in enumerate(zip(crops, tags)) if t in ("+", "-", "off")}
     off = [processed[i] for i in processed if tags[i] == "off"]
-    reference = row_reference(off) if off else None
+    unstreaked = [image for image in off if (x_rms(image, x) or np.inf) < UNSTREAKED_X_RMS]
+    reference = row_reference(unstreaked if len(unstreaked) >= MIN_UNSTREAKED else off) if off else None
     # frame index -> processed frame; the + and - frames corrected
     frames = {i: image if reference is None or tags[i] == "off" else shift_rows(image, reference.shifts)
               for i, image in processed.items()}
-    kept = {sign: [i for i in frames if tags[i] == sign and not drop[i]] for sign in ("+", "-")}
+    widths = [x_rms(frames[i], x) if i in frames else None for i in range(len(tags))]
+    kept = {sign: [i for i in frames if tags[i] == sign and not drop[i] and (widths[i] or 0) >= STREAKED_X_RMS]
+            for sign in ("+", "-")}
     cut = step_cut([frames[i] for i in kept[cut_polarity]])
     stats = [band_stats(frames[i], x, cut) if i in frames and tags[i] != "off" and cut is not None else None
              for i in range(len(tags))]
     good = {sign: [stats[i] for i in kept[sign] if stats[i] is not None] for sign in ("+", "-")}
     result = reading(good["+"], good["-"], streak_um_per_deg) if good["+"] and good["-"] else None
     intensity = [float(frames[i].sum()) if i in frames else None for i in range(len(tags))]
-    widths = [x_rms(frames[i], x) if i in frames else None for i in range(len(tags))]
     checks = {f"+ frames >= {MIN_FRAMES}": len(good["+"]) >= MIN_FRAMES,
               f"- frames >= {MIN_FRAMES}": len(good["-"]) >= MIN_FRAMES,
               "row-correction reference": reference is not None,
+              f"row-correction shift span <= {MAX_SHIFT_SPAN} columns":
+                  reference is None or float(np.ptp(reference.shifts)) <= MAX_SHIFT_SPAN,
               "step cut": cut is not None,
               f"|spacing| > {1e6 * SPACING_FLOOR:.0f} um":
                   result is not None and abs(result["spacing"]) > SPACING_FLOOR,
               f"edge fraction < {EDGE_MAX}": result is not None and result["edge_frac"] < EDGE_MAX,
+              f"+ and - offsets agree within {POLARITY_AGREE}":
+                  result is not None and result["polarity_disagreement"] <= POLARITY_AGREE,
               f"beam: median intensity >= {MIN_INTENSITY:.0e}":
                   all(kept[sign] and np.median([intensity[i] for i in kept[sign]]) >= MIN_INTENSITY
                       for sign in ("+", "-"))}
     medians = {sign: np.median([frames[i] for i in kept[sign]], axis=0) for sign in kept if kept[sign]}
-    return StepReading(reference, cut, stats, intensity, widths, medians, result, checks)
+    return StepReading(reference, cut, stats, intensity, widths, medians, result, checks, kept)
