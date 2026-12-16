@@ -79,6 +79,28 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     for t in trials:
         log = [json.loads(line) for line in session.local(t["episode_log"]).read_text().splitlines()]
         assert log[0]["goal"] == "A" and [e["goal_change"] for e in log if "goal_change" in e] == ["B", "A", "B"]
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(2 * (1 + 4 * plan.SLEW_PROPOSALS))])
+    both = plan.slew(None, 1100.0, seed=5, record=False, controllers=("mbrl", "mbrl:lpsc_plain_s0"))    # Ryan 12-15
+    used = {t["controller"]: json.loads(session.local(t["episode_log"]).read_text().splitlines()[0]) for t in both}
+    assert {c: h["policy"] for c, h in used.items()} == {"mbrl": "nf_screen_full_s0",
+                                                         "mbrl:lpsc_plain_s0": "lpsc_plain_s0"}
+    assert all(h["controller"] == "mbrl" for h in used.values()) and advise.POLICY == "nf_screen_full_s0"
+    with pytest.raises(ValueError, match="not in one block"):   # a witness-length policy in a drive-length block
+        plan.slew(None, 1100.0, record=False, controllers=("mbrl", "mbrl:lpsw_witness_s1"))
+    assert advise.POLICY == "nf_screen_full_s0"
+    run = advise.run
+    monkeypatch.setattr(advise, "run", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt()))
+    for controllers, policy in ((("mbrl:lpsc_plain_s0",), "lpsc_plain_s0"), (("mbrl",), "nf_screen_full_s0")):
+        feed(monkeypatch, fake(150.0))
+        with pytest.raises(KeyboardInterrupt):                  # Ctrl-C inside a trial: itself, the episode left open
+            plan.slew(None, 1100.0, record=False, controllers=controllers)      # with the policy it runs on
+        assert advise.POLICY == policy and advise.state()["episode"] is not None
+        advise.end_episode()
+        advise.use_policy("nf_screen_full_s0")
+    monkeypatch.setattr(advise, "run", run)
+    with advise.policy_for("lpsw_witness_s1"):                  # one block with another policy (the console's
+        assert advise.POLICY == "lpsw_witness_s1"               # witness-length slew)
+    assert advise.POLICY == "nf_screen_full_s0"
     for name in SETPOINTS:
         assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
     assert all(abs(n) < 1e-6 for n in actuate.state()["net"].values())

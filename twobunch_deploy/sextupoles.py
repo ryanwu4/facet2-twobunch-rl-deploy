@@ -477,7 +477,8 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     """Blocks of return trials (Ryan 12-14). Needs a session armed with movers. Each block
     draws one detune (DETUNE_AXES axes, each DETUNE_MM in size, either sign, from where it starts) and runs every
     method of `methods`
-    ({name: response R, features x axes, per mm, or the name of a policy in policies/, run by correct()'s proposer})
+    ({name: response R, features x axes, per mm; or the name of a policy in policies/, run by correct()'s proposer
+    from its own prior; or (policy, R) for a policy given a response, as sx_movers_sign_v1 needs the calibration's})
     in shuffled order: a scan at the arm point, whose mean with the scan
     before it there is the trial's reference (the beam drifts ~1 um/min in the offsets, so the reference is renewed
     every trial); detune; correct() back to the reference with that method's R (its moves approved y/N in the method's
@@ -487,11 +488,20 @@ def return_test(measure, methods: dict, noise, blocks: int = 2, seed: int | None
     rng = np.random.default_rng(seed)
     home = where()                                      # every trial starts and ends here
     approved, trials = set(), []
+    for policy, R in map(_method, methods.values()):    # a policy that can't start says so here, before any move
+        if policy is not None:
+            from . import sx_rl
+            sx_rl.Proposer(policy, R, noise)
     with _returning("the return test", lambda: go_to(home), ("mover",)):
         bases = [measure()]
         _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first,
                 axes or list(AXES))
     return trials
+
+
+def _method(given) -> tuple:
+    """A return-test method as (policy, response): a response alone, a policy's name alone, or the two."""
+    return given if isinstance(given, tuple) else (given, None) if isinstance(given, str) else (None, given)
 
 
 def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first, axes) -> None:
@@ -516,10 +526,10 @@ def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials,
             bases.append(measure())
             reference = {f: float(np.mean([b["features"][f] for b in bases[-2:]])) for f in FEATURES}
             go_to({a: home[a] + d for a, d in detune.items()})
-            given = methods[method]                 # a response, or the name of a policy in policies/ (sx_rl)
-            out = correct(measure, None if isinstance(given, str) else given, noise, target=reference,
-                          target_scans=2, approve=approve_first and method not in approved, axes=axes,
-                          proposer=given if isinstance(given, str) else None, to_best=False)     # home is next
+            policy, R = _method(methods[method])
+            out = correct(measure, R, noise, target=reference, target_scans=2,
+                          approve=approve_first and method not in approved, axes=axes, proposer=policy,
+                          to_best=False)                                                         # home is next
             approved.add(method)
             last = out["history"][-1]
             trial = {"block": block, "method": method, "detune": detune, "order": order, "reference": reference,

@@ -34,6 +34,7 @@ the policy's episode length the episode restarts on the same goal.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -104,6 +105,21 @@ def use_policy(name: str) -> controller.Policy:
     except Exception:
         POLICY, _policy = previous
         raise
+
+
+@contextlib.contextmanager
+def policy_for(name: str):
+    """The policy `name` inside the with, the present one again after it: one block, or one trial, with another policy.
+    If an episode is still open at the end (Ctrl-C inside a trial) the policy stays, with the lines to run."""
+    home = POLICY
+    use_policy(name)
+    try:
+        yield
+    finally:
+        if _episode is None:
+            use_policy(home)
+        elif POLICY != home:
+            print(f"an episode is still open with {POLICY}: advise.end_episode(), then advise.use_policy({home!r})")
 
 
 def pre_shift(entered: dict) -> dict:

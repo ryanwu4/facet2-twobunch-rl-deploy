@@ -77,6 +77,17 @@ def test_slew_scores_and_figure(monkeypatch, capsys):
     assert sorted(f.name for f in written) == sorted([f"{t['time']:%Y%m%d_%H%M%S}_slew_none.png",
                                                       "slew_block_2026-12-17T130000.png"])
     assert monitor.save_finished() == [] and (written[0].parent / "slews.csv").exists()
+    feed(monkeypatch, *[fake(s) for s in (160.0, 150.0, 150.0, 195.0)])     # a trial of another policy in the block
+    advise.use_goal("A", "none")
+    log = str(advise._episode["log"])
+    stop = advise.run(None, 1100.0, schedule=[("A", 2), ("B", 2)])
+    plan._trial("slew", "A", "mbrl:lpsc_plain_s0", log, stop, order=["none", "mbrl:lpsc_plain_s0"],
+                block="2026-12-17T13:00:00")
+    advise.end_episode()
+    assert [r["controller"] for r in monitor.slew_table()] == ["none"] * 2 + ["mbrl:lpsc_plain_s0"] * 2
+    lines = {line.get_label(): line.get_color() for line in monitor.slews().axes[0].get_lines()}
+    assert (lines["mbrl:lpsc_plain_s0"], lines["none"], lines["goal"]) == ("C4", "0.45", "k")
+    assert [f.name.split("_", 2)[2] for f in monitor.save_finished()] == ["slew_mbrl_lpsc_plain_s0.png"]
 
 
 def test_scan_views(monkeypatch):

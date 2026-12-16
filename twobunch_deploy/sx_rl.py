@@ -4,7 +4,9 @@ It tracks the response with a Kalman filter on all its entries (rows whitened by
 model's response with its errors as the prior, and proposes correct()'s step on that estimate: damped least squares
 (Marquardt) within the bounds and one write per axis. A policy may add a trained network's correction to the step
 ("residual" in its manifest); without one it is the Kalman step alone. A policy with "base": "none" is a network
-alone, trained from scratch (Ryan 12-14): it proposes the move itself, and its R is the fixed prior it was given. Built, trained and gated in
+alone, trained from scratch (Ryan 12-14): it proposes the move itself, and its R is the fixed prior it was given; one
+with "sign_bits" also reads the four S1 columns' signs off the R it is given (a calibration's), which it needs. Built,
+trained and gated in
 slicebpm-runtime/analysis/2026-12-14_sextupole_rl (README there); policies in policies/<name>/: policy.json (the
 manifest), weights.npz (only with a network), reference.json (simulated corrections, every call and its answer;
 tests/test_sx_rl.py replays them). numpy only, no PV access.
@@ -51,6 +53,19 @@ class Proposer:
         self.sig = np.asarray(noise, float)
         self.tol = np.maximum(np.array(m["tolerance_floor"], float), 3 * self.sig)     # tolerance(noise, 2, 2)
         self.extra = None
+        self.bits = None
+        if m.get("sign_bits"):         # the S1 columns' signs against the grid median (noise-whitened), as in training
+            if R_model is None:
+                raise ValueError(f"{name} needs the calibration's response (cal['R']), not None: its inputs are the "
+                                 "four S1 columns' signs read from it")
+            with np.load(folder / "grid_prior.npz") as g:
+                Rg = g["R"]
+            if np.shape(R_model) != Rg.shape:
+                raise ValueError(f"{name} needs the response on all of {self.axes}: this one is "
+                                 f"{np.shape(R_model)} (an axis left out of the calibration)")
+            s1 = [k for k, a in enumerate(self.axes) if a.startswith("S1")]
+            Rw = np.asarray(R_model, float) / self.sig[:, None]
+            self.bits = np.sign((Rw * (Rg / self.sig[:, None])).sum(0))[s1]
         if R_model is None:                                        # no state pick: the response library grid's median
             with np.load(folder / "grid_prior.npz") as g:          # columns, their spread over the grid added
                 R_model, self.extra = g["R"], g["cov"]
@@ -90,7 +105,8 @@ class Proposer:
         flags = [self.scans / self.manifest["max_scans"], self.reverted, self.two]
         room = [np.clip(hi - x, 0, self.step) / self.step, np.clip(x - lo, 0, self.step) / self.step]
         if self.base == "none":                                    # the network's move alone
-            v = np.concatenate([np.arcsinh(e / self.tol), self.hist.ravel(), *room, flags])
+            v = np.concatenate([np.arcsinh(e / self.tol), self.hist.ravel(), *room, flags,
+                                *([self.bits] if self.bits is not None else [])])
             return np.minimum(np.maximum(self.step * np.tanh(self._net(v)), lo_d), hi_d)
         R, W = self.R, (self.W if w is None else np.asarray(w, float))
         dxm = self._step(R, e, W, lo_d, hi_d)

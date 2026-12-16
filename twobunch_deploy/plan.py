@@ -100,11 +100,20 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     lengths; with `min_length_um`, the block is refused after recording if the goals' lengths (the policy's second
     goal: the drive's sigma_z, the witness's for a witness policy) differ by less (Ryan 12-14: only if the difference
     is reliable against the noise). The block is also refused if goal B's spacing is outside the policy's trained
-    range (the 12-14 rehearsal: a goal B at 72 um ran the MBRL slew into the beam alert)."""
+    range (the 12-14 rehearsal: a goal B at 72 um ran the MBRL slew into the beam alert).
+
+    A controller "mbrl:<policy>" (Ryan 12-15) is MBRL with another policy of policies/, on the same goals and in the
+    same shuffled order, e.g. the retrain beside the deployed policy; its second goal must be the block's policy's.
+    The block's policy is set again after its trial (after a Ctrl-C inside it: see advise.policy_for)."""
     state = actuate.state()
     if not state["armed"] or any(abs(state["net"].get(k, 0.0)) > 1e-6 for k in LPS):
         raise RuntimeError("slew() needs an armed session at its arm point (net 0): arm(), or undo_all() first")
     advise.end_episode()                                # the detune for goal B is a manual move
+    home = advise.POLICY
+    for other in sorted({c.partition(":")[2] for c in controllers} - {""}):     # before any write: each loads, and
+        theirs = advise.use_policy(other).manifest["goals"][1]["key"]           # aims at the same length
+        if theirs != advise.use_policy(home).manifest["goals"][1]["key"]:
+            raise ValueError(f"{other}'s second goal is {theirs}, not {home}'s: not in one block")
     rng = np.random.default_rng(seed)
     detune = dict(detune or SLEW_DETUNE)
     order = [str(c) for c in rng.permutation(list(controllers))]
@@ -140,8 +149,9 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
         raise RuntimeError(f"the goals' {key} differ by {length:+.1f} um, less than {min_length_um} um: no "
                            "length slew between them (a larger detune, or the other way)")
     done = []
-    for controller in order:
-        with _safe():
+    for entry in order:
+        controller, _, other = entry.partition(":")
+        with advise.policy_for(other or home), _safe():
             _valid_step(background, streak_um_per_deg, seconds, cut_polarity)
             settings = dict(es.SETTINGS)
             es.SETTINGS["decay_rate"] = 1.0
@@ -152,7 +162,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
             log = str(advise._episode["log"])
             stop = advise.run(background, streak_um_per_deg, schedule=schedule, seconds=seconds,
                               cut_polarity=cut_polarity, retries=RETRIES)
-            done.append(_trial("slew", a, controller, log, stop, goals=[a, b], detune=detune, schedule=schedule,
+            done.append(_trial("slew", a, entry, log, stop, goals=[a, b], detune=detune, schedule=schedule,
                                order=order, block=block_id))
             advise.end_episode()
             _check(stop, ("the end of the schedule", BUDGET_USED))

@@ -155,6 +155,10 @@ def test_return_test(sext, monkeypatch):
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
     first_trials = [t for t in trials if t["block"] == 0]
     assert len(asked) >= 2 and len(asked) <= sum(t["scans"] for t in first_trials)
+    more = sextupoles.return_test(beam, {"sign": ("sx_movers_sign_v1", R), "scratch": "sx_movers_scratch_v2"}, NOISE,
+                                  blocks=1, seed=5)         # a policy given the response (its S1 signs), one by name
+    assert {t["method"] for t in more} == {"sign", "scratch"} and all(t["scans"] >= 2 for t in more)
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
 
 
 @needs_daq
@@ -482,7 +486,8 @@ def test_lps_reader(monkeypatch):
 
 
 @needs_daq
-@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2"])
+@pytest.mark.parametrize("policy", ["sx_movers_kalman_v2", "sx_movers_net_m7", "sx_movers_scratch_v1", "sx_movers_scratch_v2",
+                                    "sx_movers_sign_v1"])
 def test_correct_with_a_policy(sext, monkeypatch, policy):
     """correct() with an MBRL policy's proposer (sx_rl), from a +-25 % model of the response and from the policy's own
     prior (R None): it moves, keeps a held axis where it is, and stops within tolerance, at the noise floor or at the
@@ -498,6 +503,10 @@ def test_correct_with_a_policy(sext, monkeypatch, policy):
     out = sextupoles.correct(beam, R * (1 + RNG.normal(0, 0.25, R.shape)), NOISE, axes=used, proposer=policy)
     assert len(out["history"]) >= 2 and sextupoles.where()["S1ER_x"] == pytest.approx(held, abs=1e-6)
     assert out["within"] or out["stop"].startswith(("the noise floor", "the scan limit")), out["stop"]
+    if policy == "sx_movers_sign_v1":                               # it reads the S1 signs off the response
+        with pytest.raises(ValueError, match="calibration"):
+            sextupoles.correct(beam, None, NOISE, proposer=policy, max_scans=4)
+        return
     out = sextupoles.correct(beam, None, NOISE, proposer=policy, max_scans=4)
     assert np.array(out["R_after"]).shape == R.shape
 
@@ -543,6 +552,9 @@ def test_an_axis_left_out(sext, monkeypatch):
         sextupoles.correct(beam, cal["R"], cal["noise"])
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
     sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] + 0.9})        # 0.1 mm from the budget on one side
+    with pytest.raises(ValueError, match="an axis left out"):       # the sign policy reads all seven columns: refused
+        sextupoles.return_test(beam, {"mbrl": ("sx_movers_sign_v1", cal["R"])}, cal["noise"], axes=used)   # before
+    assert sextupoles.where()["S2ER_y"] == pytest.approx(0.9, abs=1e-6) and not sextupoles._stopped        # any move
     trials = sextupoles.return_test(beam, {"measured": cal["R"]}, cal["noise"], blocks=3, seed=1, axes=used)
     assert len(trials) == 3 and all("S1EL_y" not in t["detune"] for t in trials)
     assert all(t["detune"].get("S2ER_y", -1) < 0 for t in trials)           # only away from the budget
