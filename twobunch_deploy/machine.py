@@ -59,15 +59,20 @@ def frames(seconds: float) -> list[Frame]:
 
 def get(name: str, as_string: bool = False):
     """One read of a scalar PV, without subscribing. Raises ValueError if the name isn't in pvs.READ, so
-    only reviewed PVs are read, and TimeoutError if the PV doesn't answer within 2 s.
+    only reviewed PVs are read, and TimeoutError if the PV doesn't answer within 2 s. A Ctrl-C during the read always
+    surfaces (actuate.sure_interrupt), so a loop of reads (a wait for the jaws or the pots) stops at it.
 
     as_string gives an enum's label (e.g. "Positive") instead of its index.
     """
+    from .actuate import sure_interrupt     # here: actuate imports this module
+
     if name not in pvs.READ:
         raise ValueError(f"{name} is not in pvs.READ")
-    pv = epics.PV(name, auto_monitor=False)
-    value = pv.get(timeout=2, as_string=as_string)
-    pv.disconnect()
+    with sure_interrupt():      # a Ctrl-C that lands while the PV object is deleted is dropped there: raised here
+        pv = epics.PV(name, auto_monitor=False)
+        value = pv.get(timeout=2, as_string=as_string)
+        pv.disconnect()
+        del pv
     if value is None:
         raise TimeoutError(f"no answer from {name}")
     return value

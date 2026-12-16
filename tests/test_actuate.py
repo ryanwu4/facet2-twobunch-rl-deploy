@@ -325,3 +325,37 @@ def test_sure_interrupt():
     assert "dropped" not in str(raised.value) and signal.getsignal(signal.SIGINT) is handler
     with actuate.sure_interrupt(), actuate.held_interrupt():
         pass
+
+
+def test_a_read_never_drops_a_ctrl_c(monkeypatch):
+    """machine.get(): a Ctrl-C that lands while the PV object is deleted, where pyepics drops it, is raised by the
+    read; inside a held write it is held to the write's end, and the read returns."""
+    import signal
+
+    class PV:           # pyepics's, with a Ctrl-C landing in its __del__
+        def __init__(self, name, auto_monitor):
+            pass
+
+        def get(self, timeout, as_string):
+            return 1.0
+
+        def disconnect(self):
+            pass
+
+        def __del__(self):
+            try:
+                os.kill(os.getpid(), signal.SIGINT)
+                time.sleep(1)
+            except:     # noqa: E722 (as pyepics)
+                pass
+
+    monkeypatch.setattr(machine.epics, "PV", PV)
+    handler = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt, match="dropped"):
+        machine.get(pvs.TCAV_AMPLITUDE)
+    assert signal.getsignal(signal.SIGINT) is handler
+    read = []
+    with pytest.raises(KeyboardInterrupt, match="held"):
+        with actuate.held_interrupt():
+            read.append(machine.get(pvs.TCAV_AMPLITUDE))
+    assert read == [1.0] and signal.getsignal(signal.SIGINT) is handler

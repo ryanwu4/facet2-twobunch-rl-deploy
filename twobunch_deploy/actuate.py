@@ -475,10 +475,12 @@ def held_interrupt():
 def sure_interrupt():
     """A Ctrl-C inside the block that never surfaced is raised when the block ends. pyepics drops any exception raised
     while it disconnects a PV object being deleted (PV.__del__), a Ctrl-C included: about 1 in 10 during a slice scan
-    (12-15), and the scan ran to its end and the procedure on to its next write."""
+    (12-15), and the scan ran to its end and the procedure on to its next write. Every machine.get() is such a block
+    (1 Ctrl-C in 60 was lost in a wait for the jaws). Inside held_interrupt() nothing is dropped (its handler only
+    notes the Ctrl-C), so there the block does nothing."""
     previous = signal.getsignal(signal.SIGINT)
-    if previous is None or threading.current_thread() is not threading.main_thread():   # signals reach the main thread
-        yield
+    if _holding or previous is None or threading.current_thread() is not threading.main_thread():
+        yield                   # held: raised when the write ends; signals reach the main thread only
         return
     pressed = []
 
