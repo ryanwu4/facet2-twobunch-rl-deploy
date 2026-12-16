@@ -52,6 +52,7 @@ MOVER_SETTLE_S = 2.0    # after the last pot arrives (Sergei's settle)
 POT_OFFSET_MM = {}      # axis: known pot - setpoint offset, mm (e.g. S1EL_x -0.105 when its pot slipped, 11-19)
 STRENGTH_TOL = 1.0      # kG: BACT must read the BDES written within this (to check on srv01)
 STRENGTH_SETPOINT_TOL = 1e-3    # kG: a BDES must read back the value asked within this
+STRENGTH_READBACK_S = 10.0  # SLC values reach the gateway about once a second: wait this long for BDES, then BACT
 STRENGTH_TIMEOUT_S = 30.0   # the magnet service call, which returns when the trim is done
 STRENGTH_SETTLE_S = 20.0    # after the trim, for the field (Yiheng's SETTLE_TIME_K)
 
@@ -133,7 +134,11 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
              "start": {n: machine.get(n) for n in [*pvs.L1_SETPOINTS, *pvs.MULTIKNOB_MOVES]} if lps else {}}
     if "mover" in write:
         first["start_movers"] = _read_kind("mover", list(pvs.MOVER_AXES))
-        first["start_pots"] = _pots(list(pvs.MOVER_AXES))
+        first["start_pots"] = {a: machine.get(pvs.MOVER_AXES[a][1]) for a in pvs.MOVER_AXES}
+        first["pot_offsets"] = {a: first["start_pots"][a] - first["start_movers"][a] for a in pvs.MOVER_AXES}
+        far = {a: round(d, 3) for a, d in first["pot_offsets"].items() if abs(d) > MOVER_TOL}
+        if far:
+            print(f"pots more than {MOVER_TOL} mm from their setpoints at arm: {far} (taken as their offsets)")
     if "strength" in write:
         first["start_strengths"] = _read_kind("strength", list(pvs.STRENGTHS))
         first["start_bact"] = {m: machine.get(pvs.STRENGTHS[m][1]) for m in pvs.STRENGTHS}
@@ -142,7 +147,7 @@ def arm(name: str, budget: dict | None = None, step_scale: dict | None = None, e
     lock_path().write_text(json.dumps({"name": name, "pid": os.getpid(), "host": socket.gethostname(),
                                        "time": first["time"], "ledger": session.relative(ledger)}))
     _session = {"name": name, "ledger": ledger, "knob": None, "magnets": None, "write": write, "step_scale": scale,
-                "external": external}
+                "external": external, "pot_offsets": first.get("pot_offsets")}
     return first
 
 
@@ -213,7 +218,7 @@ def move_strengths(delta: dict, proposal: int | None = None) -> dict:
                             proposal=proposal)
 
 
-def undo_all(ledger: str | Path | None = None) -> list[dict]:
+def undo_all(ledger: str | Path | None = None, kinds: tuple | None = None) -> list[dict]:
     """Reverse the writes in `ledger` (this session's if None; a path as a lock or a record names it, relative to the
     records directory, or absolute), newest first, through the same checks as a move; the
     reversals go in this session's ledger, each naming the write it reverses. Each L1 write is undone only if both
@@ -224,7 +229,8 @@ def undo_all(ledger: str | Path | None = None) -> list[dict]:
     reversed are skipped, so undo_all() can be run again after stopping part way. Only completed writes are reversed:
     one that ended as "mismatch" or "not applied" disarmed the session, and its ledger lines show what moved, for ops
     to restore by hand. The reversals are UNDO_PAUSE_S apart. Needs this process armed; ends a running episode.
-    Returns the reversals' ledger entries."""
+    `kinds` (12-17): reverse only writes of these kinds, e.g. ("L1", "L2") for an LPS trial while the sextupoles stay
+    where the sextupole block left them. Returns the reversals' ledger entries."""
     global episode
     if _session is None:
         raise RuntimeError("not armed")
@@ -233,7 +239,8 @@ def undo_all(ledger: str | Path | None = None) -> list[dict]:
         episode = None
     path = (session.local(ledger) if ledger is not None else _session["ledger"]).resolve()
     reversed_already = _reversed(path)
-    done = [e for e in _entries(path) if e["state"] == "done" and e["undo"] is None]
+    done = [e for e in _entries(path) if e["state"] == "done" and e["undo"] is None
+            and (kinds is None or e["kind"] in kinds)]
     undone = []
     for e in reversed(done):
         if e["write"] in reversed_already:
@@ -280,6 +287,11 @@ def state() -> dict:
             "write": _session["write"], "step_scale": _session["step_scale"], "external": _session["external"],
             "net": {kind: _net(kind) for kind in _session["write"]},
             "pending": [e for e in entries if e["state"] == "pending" and e["write"] not in ended]}
+
+
+def mover_setpoints() -> dict:
+    """Every mover axis's setpoint now, mm (read, armed or not)."""
+    return _read_kind("mover", list(pvs.MOVER_AXES))
 
 
 def last_write() -> dict | None:
@@ -551,14 +563,16 @@ def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None 
         reply = trim_strengths({pvs.STRENGTHS[m][2]: v for m, v in target.items()})
     except Exception as e:              # a timeout or a refusal: the BDES say whether it trimmed
         reply = repr(e)
-    after = _read_kind("strength", list(target))
+    after = _poll(lambda: _read_kind("strength", list(target)),
+                  lambda now: all(abs(now[m] - target[m]) <= STRENGTH_SETPOINT_TOL for m in target))
     if not all(abs(after[m] - target[m]) <= STRENGTH_SETPOINT_TOL for m in target):
         unchanged = all(abs(after[m] - before[m]) <= STRENGTH_SETPOINT_TOL for m in target)
         _log({**entry, "reply": reply, "after": after, "state": "not applied" if unchanged else "mismatch"})
         disarm()
         raise RuntimeError(f"strengths {'not applied' if unchanged else 'mismatch'}: BDES {after} after asking "
                            f"{target} (reply {reply}); disarmed")
-    bact = {m: machine.get(pvs.STRENGTHS[m][1]) for m in target}
+    bact = _poll(lambda: {m: machine.get(pvs.STRENGTHS[m][1]) for m in target},
+                 lambda now: all(abs(now[m] - target[m]) <= STRENGTH_TOL for m in target))
     arrived = all(abs(bact[m] - target[m]) <= STRENGTH_TOL for m in target)
     entry = _log({**entry, "reply": reply, "after": after, "bact": bact, "arrived": arrived, "state": "done"})
     if not arrived:
@@ -589,6 +603,16 @@ def _undo_sext(e: dict, path: Path) -> dict:
     return write(back, now, e["before"], undo)
 
 
+def _poll(read, ok, seconds: float | None = None) -> dict:
+    """read() every 0.5 s until ok(value) or `seconds` (STRENGTH_READBACK_S) have passed; the last value."""
+    end = time.time() + (STRENGTH_READBACK_S if seconds is None else seconds)
+    while True:
+        value = read()
+        if ok(value) or time.time() > end:
+            return value
+        time.sleep(0.5)
+
+
 def _read_kind(kind: str, keys: list) -> dict:
     """The current setpoints of some mover axes (mm) or strengths (BDES, kG), by axis or magnet."""
     if kind == "mover":
@@ -597,8 +621,10 @@ def _read_kind(kind: str, keys: list) -> dict:
 
 
 def _pots(axes: list) -> dict:
-    """Each axis's pot reading less its known offset (POT_OFFSET_MM), mm: where the mover is, in setpoint terms."""
-    return {a: machine.get(pvs.MOVER_AXES[a][1]) - POT_OFFSET_MM.get(a, 0.0) for a in axes}
+    """Each axis's pot reading less its offset, mm: where the mover is, in setpoint terms. The offset is the pot minus
+    the setpoint when the session armed (a slipped pot, 11-19, is then taken as it was), or POT_OFFSET_MM unarmed."""
+    offsets = (_session or {}).get("pot_offsets") or POT_OFFSET_MM
+    return {a: machine.get(pvs.MOVER_AXES[a][1]) - offsets.get(a, 0.0) for a in axes}
 
 
 def _wait_pots(target: dict) -> dict:
