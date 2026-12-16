@@ -73,6 +73,13 @@ def test_slew(armed, monkeypatch):     # noqa: F811
     with pytest.raises(RuntimeError, match="no length slew"):   # goals of one length (the fake readings): refused
         plan.slew(None, 1100.0, goals=("C", "D"), detune={"L1": 0.5, "L2": 0.6}, min_length_um=6.0)
     assert all(abs(v) < 1e-6 for v in actuate.state()["net"].values())      # the detune undone before the refusal
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(6)])
+    written = len(lines(ledger))
+    with pytest.raises(RuntimeError, match="no length slew"):   # goal C at 40 um, under 50: goal D the other way
+        plan.slew(None, 1100.0, goals=("C", "D"), detune={"L1": 0.5, "L2": 0.6}, min_length_um=6.0,
+                  reverse_below_um=50.0)
+    moved = [w for w in lines(ledger)[written:] if w["state"] == "done" and w["undo"] is None]
+    assert {w["kind"] for w in moved} == {"L1", "L2"} and all(w["delta"] < 0 for w in moved)
     advise._save_goals({**advise._goals(), "E": {**advise._goals()["B"], "bunch_spacing": 72e-6}})
     with pytest.raises(RuntimeError, match="outside the policy's trained"):     # a goal where the bunches cross
         plan.slew(None, 1100.0, goals=("A", "E"), record=False)
