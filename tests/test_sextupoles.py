@@ -442,6 +442,9 @@ def test_back_in_another_session_is_refused(sext, monkeypatch, capsys):
     assert len(actuate.undo_all(ledger, kinds=("strength",))) == 1
     for m in magnets:
         assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
+    assert actuate.undo_all(ledger, kinds=("strength",)) == []      # run again (stay()'s line after the undo): nothing
+    for m in magnets:
+        assert machine.get(pvs.STRENGTHS[m][0]) == pytest.approx(start[m], abs=1e-3)
     capsys.readouterr()
     sextupoles.stay()                                               # the undo line, which back() no longer prints
     assert f"actuate.undo_all({ledger!r}, kinds=('strength',))" in capsys.readouterr().out

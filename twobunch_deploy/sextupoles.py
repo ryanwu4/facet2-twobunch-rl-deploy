@@ -196,8 +196,9 @@ def stay() -> None:
     name, _, ledger, kinds = _stopped[-1]
     print(f"staying where {name} stopped")
     if actuate.state().get("ledger") != ledger:
-        print(f"its session ({ledger}) is no longer armed. To take its writes back to its arm point later: arm (for "
-              f"the movers, with section 9's limits), actuate.undo_all({ledger!r}, kinds={kinds!r}), actuate.disarm()")
+        print(f"its session ({ledger}) is no longer armed. If its writes aren't undone yet, back to its arm point: arm "
+              f"(for the movers, with section 9's limits), actuate.undo_all({ledger!r}, kinds={kinds!r}) (it skips "
+              "writes already undone), actuate.disarm()")
     _stopped.clear()
 
 
