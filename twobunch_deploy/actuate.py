@@ -50,7 +50,8 @@ MOVER_TOL = 0.1         # mm: a mover has arrived when its pot reads the setpoin
 MOVER_TIMEOUT_S = 30.0  # a mover whose pot doesn't arrive in this long: the GUI isn't in SERVER mode, or it's stuck
 MOVER_SETTLE_S = 2.0    # after the last pot arrives (Sergei's settle)
 POT_OFFSET_MM = {}      # axis: known pot - setpoint offset, mm (e.g. S1EL_x -0.105 when its pot slipped, 11-19)
-STRENGTH_TOL = 1.0      # kG: BACT must read the BDES written within this (to check on srv01)
+STRENGTH_TOL = 1.0      # kG, or STRENGTH_TOL_FRAC of the change if larger: BACT must change as BDES did (its own
+STRENGTH_TOL_FRAC = 0.02    # offset from BDES stays: on 12-14 S2ER's BACT read -2995.5 at BDES -3000)
 STRENGTH_SETPOINT_TOL = 1e-3    # kG: a BDES must read back the value asked within this
 STRENGTH_READBACK_S = 10.0  # SLC values reach the gateway about once a second: wait this long for BDES, then BACT
 STRENGTH_TIMEOUT_S = 30.0   # the magnet service call, which returns when the trim is done
@@ -559,6 +560,7 @@ def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None 
                      proposal: int | None = None) -> dict:
     entry = _log({"kind": "strength", "delta": delta, "before": before, "target": target, "undo": undo,
                   "state": "pending", **({"proposal": proposal} if proposal is not None else {})})
+    bact0 = {m: machine.get(pvs.STRENGTHS[m][1]) for m in target}
     try:
         reply = trim_strengths({pvs.STRENGTHS[m][2]: v for m, v in target.items()})
     except Exception as e:              # a timeout or a refusal: the BDES say whether it trimmed
@@ -571,13 +573,14 @@ def _write_strengths(delta: dict, before: dict, target: dict, undo: dict | None 
         disarm()
         raise RuntimeError(f"strengths {'not applied' if unchanged else 'mismatch'}: BDES {after} after asking "
                            f"{target} (reply {reply}); disarmed")
+    tol = {m: max(STRENGTH_TOL, STRENGTH_TOL_FRAC * abs(target[m] - before[m])) for m in target}
     bact = _poll(lambda: {m: machine.get(pvs.STRENGTHS[m][1]) for m in target},
-                 lambda now: all(abs(now[m] - target[m]) <= STRENGTH_TOL for m in target))
-    arrived = all(abs(bact[m] - target[m]) <= STRENGTH_TOL for m in target)
+                 lambda now: all(abs(now[m] - bact0[m] - (target[m] - before[m])) <= tol[m] for m in target))
+    arrived = all(abs(bact[m] - bact0[m] - (target[m] - before[m])) <= tol[m] for m in target)
     entry = _log({**entry, "reply": reply, "after": after, "bact": bact, "arrived": arrived, "state": "done"})
     if not arrived:
-        raise NotArrived(f"strength BACT {bact} not within {STRENGTH_TOL} kG of {target}; the BDES are written "
-                         "(undo_all() reverses them)")
+        raise NotArrived(f"strength BACT {bact} didn't change as the BDES did ({bact0} before, asked {target}); the "
+                         "BDES are written (undo_all() reverses them)")
     time.sleep(STRENGTH_SETTLE_S)
     return entry
 

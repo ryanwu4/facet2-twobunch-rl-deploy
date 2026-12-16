@@ -11,11 +11,12 @@ from twobunch_deploy import pvs, screen, session
 
 @needs_daq
 def test_check_pvs(replay, tmp_path, monkeypatch):
-    """Every PV in pvs.READ answers on the soft IOC, with the value it serves."""
+    """Every PV in pvs.READ but the slice scans' answers on the soft IOC, with the value it serves."""
     monkeypatch.setattr(session, "DATA", tmp_path)
     replay("roi")
     summary = session.check_pvs()
-    assert summary["answered"] == summary["pvs"] == len(pvs.READ) and summary["missing"] == []
+    assert summary["answered"] == summary["pvs"] == len(set(pvs.READ) - set(pvs.SLICE_READ)) and summary["missing"] == []
+    assert not set(summary["read"]) & set(pvs.SLICE_READ)
     read = summary["read"]
     assert read[pvs.CAMERA]["elements"] >= MODES["roi"]["SizeX_RBV"] * MODES["roi"]["SizeY_RBV"]   # its maximum
     assert {name: read[name]["value"] for name in pvs.MAGNETS} == magnet_values()

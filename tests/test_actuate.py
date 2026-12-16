@@ -35,9 +35,12 @@ def fresh(replay, knob, tmp_path, monkeypatch):
         epics.caput(name, value, wait=True)
 
 
+BUDGET = {"L1": 1.0, "L2": 1.5}        # the first sessions' budget (11-06), which these tests' counts assume
+
+
 @pytest.fixture
 def armed(fresh):
-    first = actuate.arm("test")
+    first = actuate.arm("test", budget=BUDGET)
     yield fresh, session.local(actuate.state()["ledger"]), first
 
 
@@ -67,7 +70,7 @@ def test_arm_refused_while_preq_moves(replay, knob, tmp_path, monkeypatch):
 @needs_daq
 def test_moves(armed):
     start, ledger, first = armed
-    assert first["start"] == start and first["armed"] == "test" and first["write"] == pvs.WRITE
+    assert first["start"] == start and first["armed"] == "test" and first["write"] == {k: {"step": pvs.WRITE[k]["step"], "budget": BUDGET[k]} for k in pvs.WRITE}
     assert json.loads(actuate.lock_path().read_text())["ledger"] == session.relative(ledger)    # relative to DATA
     assert ledger.parent == session.DATA / session.SHIFT / "logs"
     l1 = actuate.move_l1(0.1)
@@ -95,7 +98,8 @@ def test_session_settings(fresh):
     with pytest.raises(ValueError, match="kinds"):
         actuate.arm("test", budget={"l1": 1.0})
     first = actuate.arm("test", budget={"L1": 0.5}, step_scale={"L2": 1.5})
-    assert first["write"] == {"L1": {"step": 0.25, "budget": 0.5}, "L2": {"step": pytest.approx(0.45), "budget": 1.5}}
+    assert first["write"] == {"L1": {"step": 0.25, "budget": 0.5},
+                              "L2": {"step": pytest.approx(0.45), "budget": pvs.WRITE["L2"]["budget"]}}
     assert first["step_scale"] == {"L1": 1.0, "L2": 1.5} and actuate.state()["write"] == first["write"]
     actuate.move_l2(0.45)
     with pytest.raises(ValueError, match="one step"):

@@ -358,7 +358,7 @@ def test_proposals_use_the_session_settings(fresh, monkeypatch):     # noqa: F81
     monkeypatch.setattr(advise.policy(), "act", lambda inputs: np.array([1.0, -1.0]))
     p = advise.propose()
     assert p["step"] == pytest.approx([0.125, 0.15]) and p["change"] == pytest.approx([0.125, -0.15])
-    assert p["budget"] == [0.2, 1.5] and p["inputs"][-2:] == [0.5, 0.5]
+    assert p["budget"] == [0.2, pvs.WRITE["L2"]["budget"]] and p["inputs"][-2:] == [0.5, 0.5]
     advise.apply()
     advise.step(None, 1100.0)
     assert advise.propose()["change"] == pytest.approx([0.075, -0.15])         # 0.2 - 0.125 left on L1

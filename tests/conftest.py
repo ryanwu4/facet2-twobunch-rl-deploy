@@ -34,6 +34,14 @@ needs_features = pytest.mark.skipif(not FEATURES.exists(), reason=f"needs {FEATU
 V7 = REPO.parent / "twobunch-s2e-rl/results/4_daq_realism/online_replay_v7_noauto_2026-10-19"
 needs_v7 = pytest.mark.skipif(not ((YIHENG / "image.py").exists() and V7.exists()),
                               reason=f"needs Yiheng's code in {YIHENG} and the v7 replay in {V7}")
+# The slice-BPM scans of 12-04 (test_slicebpm.py, and the slice scans' soft IOC, slice_ioc.py), Yiheng Ye's code that
+# took and analysed them, and a Python with pandas to run it (the workspace's; yiheng_slicebpm.py)
+SLICE_SCANS = Path(os.environ.get("SLICE_SCANS", XTCAV / "slice_bpm/2026-12-04"))
+SLICE_CODE = Path(os.environ.get("SLICE_CODE", XTCAV / "pyslicebpm_srv01/2026-12-04/files/slicebpm2027_1204"))
+PANDAS_PYTHON = Path(os.environ.get("PANDAS_PYTHON", REPO.parent / ".pixi/envs/default/bin/python"))
+needs_scans = pytest.mark.skipif(not SLICE_SCANS.is_dir(), reason=f"needs the 12-04 slice-BPM scans in {SLICE_SCANS}")
+needs_slice_code = pytest.mark.skipif(not ((SLICE_CODE / "slice_bpm.py").exists() and PANDAS_PYTHON.exists()),
+                                      reason=f"needs Yiheng's slice-BPM code in {SLICE_CODE} and {PANDAS_PYTHON}")
 
 
 @pytest.fixture(autouse=True)
@@ -110,6 +118,9 @@ BEAM_STAND_IN = {name: 200.0 + i for i, name in enumerate(pvs.BEAM)}
 # The slow PVs read before each capture: the movers come first, so their pot readbacks (odd places) are 0.1, 0.3, ...,
 # 1.5 mm, some inside the trained +-0.75 mm and some outside.
 SLOW_STAND_IN = {name: round(0.1 * i, 3) for i, name in enumerate(pvs.SLOW)}
+# The slice scans' PVs (12-17), which the slice scans' own soft IOC (slice_ioc.py) serves for their tests: here a constant
+# each, so check_pvs() finds every PV in pvs.READ.
+SLICE_STAND_IN = {name: 0.0 for name in pvs.SLICE_READ}
 
 
 def shot_values(daq_names: dict) -> dict:

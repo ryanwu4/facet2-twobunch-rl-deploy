@@ -242,3 +242,60 @@ def test_strength_design_is_free_of_two_magnet_aliasing():
     D = sextupoles.design(8, 4)
     inter = np.array([D[:, i] * D[:, j] for i in range(4) for j in range(i + 1, 4)]).T
     assert np.all(D.T @ D == 8 * np.eye(4)) and np.all(D.T @ inter == 0)
+
+
+def test_verdict_at_the_target_is_rarely_a_miss():
+    """At the target, with the target itself the mean of two scans: the mean of two scans is "within" in nearly every
+    case (12 features at 3 sigma of the comparison), and almost never asks for a move."""
+    rng = np.random.default_rng(0)
+    noise, w = NOISE, np.ones(len(NOISE))
+    counts = {"within": 0, "floor": 0, "move": 0}
+    for _ in range(2000):
+        target = rng.normal(0, NOISE / np.sqrt(2))                  # the reference's own noise
+        scans = [rng.normal(0, NOISE) for _ in range(2)]
+        counts[sextupoles.verdict(scans, target, noise, w, target_scans=2)] += 1
+    assert counts["within"] / 2000 > 0.9 and counts["move"] / 2000 < 0.02
+    far = [np.full(len(NOISE), 10.0) * NOISE]
+    assert sextupoles.verdict(far, np.zeros(len(NOISE)), noise, w) == "move"
+
+
+def test_lps_step_parks_the_jaws_after_a_scan(monkeypatch):
+    """advise.step() parks the jaws first once this kernel has scanned and they are in the beam; not before any scan,
+    and it refuses the step if they don't reach park."""
+    from twobunch_deploy import advise, slicescan
+    parks, steps = [], []
+    monkeypatch.setattr(slicescan, "park", lambda: parks.append(1) or reached)
+    monkeypatch.setattr(slicescan, "out_of_beam", lambda: False)
+    monkeypatch.setattr(advise.session, "step", lambda *a, **k: steps.append(1) or (_ for _ in ()).throw(StopIteration))
+    monkeypatch.setattr(slicescan, "SCANNED", False)
+    reached = True
+    with pytest.raises(StopIteration):
+        advise.step(None, 1.0)
+    assert parks == [] and steps == [1]
+    monkeypatch.setattr(slicescan, "SCANNED", True)
+    with pytest.raises(StopIteration):
+        advise.step(None, 1.0)
+    assert parks == [1] and steps == [1, 1]
+    reached = False
+    with pytest.raises(RuntimeError, match="park"):
+        advise.step(None, 1.0)
+    assert steps == [1, 1]
+
+
+def test_lps_reader(monkeypatch):
+    """The LPS reading for the strength test: TCAV on (asked again while the amplitude reads off), steps until one is
+    valid, TCAV off; None after `tries` invalid steps, the TCAV still turned off."""
+    from twobunch_deploy import advise
+    tcav, asked, steps = [0.0], [], []
+    answers = iter([0.0, 20.0, 0.0, 20.0, 0.0])          # first "on" not yet on; then on, off; on, off
+    monkeypatch.setattr("builtins.input", lambda text: asked.append(text) or tcav.__setitem__(0, next(answers)))
+    monkeypatch.setattr(machine, "get", lambda name: tcav[0])
+    good = type("R", (), {"record": {"reading": {"spacing_um": 150.0, "drive_sigma_z_um": 30.0}}, "path": "p"})
+    bad = type("R", (), {"record": {"reading": None}, "path": "q"})
+    queue = iter([bad, good, bad, bad])
+    monkeypatch.setattr(advise, "step", lambda *a, **k: steps.append(1) or next(queue))
+    monkeypatch.setattr(advise, "values", lambda r: r.record["reading"])
+    read = sextupoles.lps_reader(None, 1.0, tries=2)
+    assert read() == {"spacing_um": 150.0, "drive_sigma_z_um": 30.0, "path": "p"}
+    assert len(asked) == 3 and len(steps) == 2 and tcav[0] == 0.0
+    assert read() is None and len(steps) == 4 and tcav[0] == 0.0

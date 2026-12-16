@@ -50,6 +50,50 @@ def test_block(armed, monkeypatch):     # noqa: F811
 
 
 @needs_daq
+def test_slew(armed, monkeypatch):     # noqa: F811
+    """Goal A where the beam is, goal B at the opposite-sign detune (recorded, then undone); each controller from A
+    through A, B, A, B in shuffled order, undone after; the episode's goal changes at the schedule's switches."""
+    start, ledger, _ = armed
+    monkeypatch.setattr(plan, "SLEW_PROPOSALS", 2)
+    n = len(plan.CONTROLLERS)
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(6 + n * (1 + 4 * plan.SLEW_PROPOSALS))])
+    trials = plan.slew(None, 1100.0, seed=3)
+    assert [t["stop"] for t in trials] == ["the end of the schedule"] * n
+    assert sorted(t["controller"] for t in trials) == sorted(plan.CONTROLLERS)
+    detune = trials[0]["detune"]
+    assert abs(detune["L1"]) == plan.SLEW_DETUNE["L1"] and abs(detune["L2"]) == plan.SLEW_DETUNE["L2"]
+    assert np.sign(detune["L1"]) == -np.sign(detune["L2"])
+    assert [tuple(g) for g in trials[0]["schedule"]] == [("A", 2), ("B", 2), ("A", 2), ("B", 2)]
+    assert set(advise._goals()) >= {"A", "B"}
+    for t in trials:
+        log = [json.loads(line) for line in session.local(t["episode_log"]).read_text().splitlines()]
+        assert log[0]["goal"] == "A" and [e["goal_change"] for e in log if "goal_change" in e] == ["B", "A", "B"]
+    for name in SETPOINTS:
+        assert machine.get(name) == pytest.approx(start[name], abs=1e-6)
+    assert all(abs(n) < 1e-6 for n in actuate.state()["net"].values())
+
+
+@needs_daq
+def test_slew_with_the_sextupoles_armed_too(fresh, monkeypatch):     # noqa: F811
+    """One kernel, one arm for everything (Ryan 12-14): a mover moved before the slews stays where it is (the trials
+    undo L1 and L2 only), and the monitor's status line reads the mixed ledger."""
+    from test_actuate import BUDGET
+    from twobunch_deploy import monitor
+    monkeypatch.setattr(actuate, "MOVER_SETTLE_S", 0.0)
+    monkeypatch.setattr(plan, "SLEW_PROPOSALS", 1)
+    actuate.arm("test", budget=BUDGET, movers=True, strengths=True)
+    actuate.move_movers({"S2EL_y": 0.1})
+    n = len(plan.CONTROLLERS)
+    feed(monkeypatch, *[fake(150.0 + i % 3) for i in range(6 + n * (1 + 4 * plan.SLEW_PROPOSALS))])
+    plan.slew(None, 1100.0, seed=5)
+    net = actuate.state()["net"]
+    assert abs(net["L1"]) < 1e-6 and abs(net["L2"]) < 1e-6 and net["mover"] == {"S2EL_y": pytest.approx(0.1)}
+    assert "mover +0.10/1" in monitor.status()
+    actuate.undo_all()
+    assert abs(actuate.state()["net"]["mover"]["S2EL_y"]) < 1e-9
+
+
+@needs_daq
 def test_block_stop_undoes_and_disarms(armed, monkeypatch):     # noqa: F811
     """Three unreadable steps in a trial (the beam alert): the plan undoes the session's writes, disarms and raises."""
     start, _, _ = armed

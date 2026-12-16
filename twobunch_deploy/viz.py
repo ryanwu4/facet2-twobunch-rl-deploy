@@ -8,6 +8,7 @@
   the BC11 and BC14 bunch-length signals, and the other bunch-length and drift PVs as text
 - phases(): each PV of phases_test() or drift_test() against time
 - strip(): the frames of peek_strip() as small processed images with their tags, and each + and - frame's x_d - x_w
+- slice_scan(): a slice-BPM scan in the 8 panels of Yiheng Ye's control-room display
 """
 from __future__ import annotations
 
@@ -337,5 +338,43 @@ def strip(processed: list, tags, stats: list, t: list, x: np.ndarray, title: str
     offsets.set_ylabel("x_d - x_w (mm)")
     offsets.legend(fontsize=8)
     fig.suptitle(title, fontsize=10)
+    fig.tight_layout()
+    return fig
+
+
+def slice_scan(record: dict, shots: dict, objective: dict):
+    """A slice-BPM scan (slicescan.scan) in the 8 panels of Yiheng Ye's display (plot_slice_summary), drawn plainly:
+    x, x', y, y' at z_target and the slice charge against energy, and the beam at BPMs 3156 and 3218 and at z_target.
+    Witness and drive as the objective split them, with the energy between them dashed; kept shots its hard filter
+    dropped drawn open; on the charge panel, the shots outside the charge window grey."""
+    from . import slicebpm
+
+    used, kept = objective["used"], np.flatnonzero(shots["kept"])
+    bunches = ((used[objective["witness"]], WITNESS, "witness"), (used[objective["drive"]], DRIVE, "drive"))
+    dropped = np.setdiff1d(kept, used)
+    cut = 0.5 * (shots["energy"][bunches[0][0]].max() + shots["energy"][bunches[1][0]].min())
+    z = slicebpm.resolve_z(record["settings"]["z_target"])
+    panels = [("energy", "x", "x (um)"), ("energy", "xp", "x' (urad)"), ("energy", "y", "y (um)"),
+              ("energy", "yp", "y' (urad)"), ("x1", "y1", "BPM 3156 (mm)"), ("x2", "y2", "BPM 3218 (mm)"),
+              ("x", "y", f"at z = {z:.2f} m (um)"), ("energy", "charge", "slice charge (nC)")]
+    fig, axes = plt.subplots(4, 2, figsize=(11, 14))
+    for ax, (across, up, label) in zip(axes.flat, panels):
+        if up == "charge":
+            rejected = ~shots["kept"]
+            ax.scatter(shots[across][rejected], shots[up][rejected], s=10, color="0.75", label="outside the window")
+        for index, colour, name in bunches:
+            ax.scatter(shots[across][index], shots[up][index], s=14, color=colour, label=name)
+        ax.scatter(shots[across][dropped], shots[up][dropped], s=14, facecolors="none", edgecolors="0.4",
+                   label="dropped by the hard filter")
+        if across == "energy":
+            ax.axvline(cut, color=CUT, ls="--", lw=1)
+            ax.set_xlabel("energy (GeV)")
+            ax.set_ylabel(label)
+        else:
+            ax.set_xlabel("x")
+            ax.set_ylabel("y")
+            ax.set_title(label, fontsize=9)
+    axes[3, 1].legend(fontsize=8)
+    fig.suptitle(record["status"].replace(" | ", "\n"), fontsize=9)
     fig.tight_layout()
     return fig

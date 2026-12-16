@@ -22,7 +22,7 @@ Normally Ryan hands over a running session. Check that:
 
 ## Running
 
-1. **Arm** with the arm cell just above the trial's cell in section 8: return-trial blocks at `BUDGET` (±1.0° L1, ±1.5° L2), holds at `HOLD_BUDGET` (±3° L1, ±4° L2, the largest the policy trained with). The commented `external=["L1"]` line in section 7 is for day-shift holds while ops detune L1; don't use it. Only one session can be armed at a time. After a dead kernel, see *When it stops* before arming.
+1. **Arm** with the arm cell just above the trial's cell in section 8: return-trial and slew blocks at `BUDGET`, holds at `HOLD_BUDGET`: both ±3° L1, ±4° L2, the largest the policy trained with (since 12-14). The commented `external=["L1"]` line in section 7 is for day-shift holds while ops detune L1; don't use it. Only one session can be armed at a time. After a dead kernel, see *When it stops* before arming.
 2. **Run the cell** for the trial type. It prints one line per proposal and one per trial. Each step takes 20–30 s at 10 Hz, about twice that at 5 Hz. Each hold prints when goal `A` was recorded: it should be the goal Ryan handed over.
 3. **Switching** between blocks and holds: let the cell finish, or interrupt it (see Ctrl-C below). Then run the `actuate.undo_all()` cell below it (or keep the setpoints, and say which in the e-log), the `actuate.disarm()` cell, and the other arm cell.
 4. **Watch**: before ops turn their feedbacks on, run `actuate.undo_all()` (or keep), then `actuate.disarm()`. Once the feedbacks are on they move the setpoints, and our writes can no longer be undone. Ask ops to turn the bunch-length feedbacks on, run the watch cell, and ask ops to turn them off again. Note the times in the e-log.
