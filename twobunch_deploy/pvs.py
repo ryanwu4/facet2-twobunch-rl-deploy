@@ -43,6 +43,18 @@ TCAV_PHASE = "TCAV:LI20:2400:P"
 # (data/srv01/2026-11-02_S4/tcav_pv_check.txt) and 12-15, on ioc-li20-rf01 like the readbacks.
 TCAV_ENABLE = "TCAV:LI20:2400:C_1_TCTL"
 TCAV_PHASE_SETPOINT = "TCAV:LI20:2400:PDES"
+# The toggler's other writes (12-17), which actuate's toggler makes as Ryan Loney's script does (XTCAV_toggler.py of
+# 11-02, his whole file compared 12-15): at each switch one call that takes the klystron off or onto beam code 10 (the
+# modulator's triggers; ops' slc_klys.deact / react), then the enable, the two feedback PADs' trigger delays and the
+# phase setpoint. The PADs trigger on the accelerate pulse while the TCAV is on and on the standby pulse while it is
+# off, so the LLRF settles before the next switch. At rest (the script's exit; read on srv01 on 11-02 and 12-15):
+# enable 0, the delays at accelerate, the setpoint +90, the klystron off the beam and the amplitude about 0.02 MV.
+TCAV_PAD_DELAYS = ("TCAV:LI20:2400:D_TDES", "TCAV:LI20:2400:K_TDES")
+TCAV_DELAYS_ON = (-1161, -682)      # ns: accelerate
+TCAV_DELAYS_OFF = (30690, 31300)    # ns: standby (the script's numbers; not yet seen live)
+TCAV_KLYSTRON_SERVICE = "KLYS:LI20:41:TACT"         # AIDA-PVA: VALUE 1 / 0 with BEAM 10
+TCAV_ON_BEAM = "FCUDKLYS:LI20:4:ONBEAM10.RVAL"      # 0 while the klystron is off the beam (the script's start test)
+TCAV_OFF_S, TCAV_ON_S = 2.0, 4.0    # the script's cycle: off, -90, off, +90
 
 # L1: the LI11 klystrons 11 and 21. Monitored during each step's capture. FAST_PACTBR and FAST_AACTBR are the
 # phase and amplitude readbacks the DAQ records as FB:FAST_PACT and FB:FAST_AACT: BSA PVs, read at beam rate with the
@@ -412,3 +424,5 @@ SLICE_READ = {
     **SLICE_SLOW,
 }
 READ.update(SLICE_READ)
+READ.update({TCAV_PAD_DELAYS[0]: "XTCAV feedback PAD trigger delay, ns", TCAV_PAD_DELAYS[1]: "XTCAV diagnostic PAD "
+             "trigger delay, ns", TCAV_ON_BEAM: "XTCAV klystron on beam code 10 (0: no)"})
