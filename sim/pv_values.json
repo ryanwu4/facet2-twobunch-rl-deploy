@@ -835,6 +835,26 @@
    "value": 0.0,
    "units": "mm",
    "from": "2026-11-27"
+  },
+  "PSDL:LT10:250:TACT": {
+   "value": 124.5,
+   "units": "ps",
+   "from": "2026-12-14 (srv01 PV check)"
+  },
+  "PSDL:LT10:250:TDES": {
+   "value": 124.5,
+   "units": "ps",
+   "from": "2026-12-14 (srv01 PV check)"
+  },
+  "LI20:LGPS:3141:BDES": {
+   "value": -115.82530975341797,
+   "units": "Kgauss",
+   "from": "sim: Q0D's BACT"
+  },
+  "BPMS:LI20:2147:TMIT57": {
+   "value": 12000000000.0,
+   "units": "",
+   "from": "sim: a stand-in (answered 2026-12-14)"
   }
  }
 }

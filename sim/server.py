@@ -7,14 +7,21 @@ service over PVAccess (p4p). All on 127.0.0.1 at the sim's ports (flight.PORTS),
 Prints "ready" once it serves. Each frame (10 Hz of machine time; --speed 4 runs the machine clock 4x the wall clock):
 - the beam (model.Beam) moves on: its phases from the written setpoints, the drift and the faults, its reading from the
   machine model's map;
-- the XTCAV toggler (tcav.Toggler) gives the streak and the readbacks, 30 Hz with their pulse IDs;
+- the XTCAV (tcav.Toggler) gives the streak and the readbacks, 30 Hz with their pulse IDs: Ryan Loney's toggler
+  script's cycle (its writes of the enable, PAD delays and phase setpoint published at each switch), or with the script
+  stopped (ops "tcav" "off") whatever a client writes there and to the klystron's call (pvs.TCAV_KLYSTRON_SERVICE, over
+  PVAccess); every client write and klystron call goes in a TCAV log beside the truth log;
 - the beam-rate PVs (L1 readbacks, bunch length, the beam PVs) get one value with the shot's pulse ID, then the camera
   frame (camera.Camera) with the same pulse ID, as the soft IOC of the tests publishes them;
 - the slower PVs update at their srv01 rates: the subbooster setpoints about every 4 s and 0.3-1.2 s after a multiknob
   turn (the gateway's posting), LI14's klystrons 4 and 5 swinging +-1 deg (the energy feedback), F2_live_model's L2
   estimates every second, the PREQs only when written (by the package, or by the PREQ feedback when ops have it on).
+- BC20 for the sextupole block (bc20.py): the sextupole movers and strengths (their magnet service over PVAccess), the
+  collimator jaws, the BSA event definitions replaying a recorded 12-04 slice scan as the jaws sweep, the beam rate,
+  the BC20 energy feedback, the laser delay.
 Commands (flight.py: ops, faults, truth) come over the control service and run between frames. A truth log, one line
-a second of machine time, goes to data/sim/<date>_SIM/truth_<HHMMSS>.jsonl.
+a second of machine time, goes to data/sim/<date>_SIM/truth_<HHMMSS>.jsonl, and the TCAV log (the toggler's writes:
+clients', the script's, ops') to tcav_<HHMMSS>.jsonl there.
 """
 from __future__ import annotations
 
@@ -40,7 +47,7 @@ from caproto.asyncio.server import Context  # noqa: E402
 
 from twobunch_deploy import pvs, screen  # noqa: E402
 
-from . import camera, model, tcav  # noqa: E402
+from . import bc20, camera, model, tcav  # noqa: E402
 
 EPICS_EPOCH = 631152000         # POSIX seconds at the EPICS epoch (1990-01-01)
 PULSE_ID_PERIOD = 131040
@@ -80,10 +87,18 @@ FAULTS = {
     "slc_dead": "the SLC klystron PVs read before each capture stop answering",
     "gateway_down": "every SLC PV (mcc-dmz) stops answering, the subbooster setpoints among them",
     "klystron_trip": "an L2 klystron trips: L2's response drops 15 % and the beam's L2 phase moves 0.8 deg",
+    # sextupoles
+    "mover_stuck": "the mover of `axis` (default S1EL_y; pvs.MOVER_AXES) doesn't move: its pot stays where it is",
+    "magnet_error": "the magnet service refuses every trim after the next `after` (default 0): nothing set",
+    # the XTCAV
+    "klystron_refused": "the XTCAV klystron's call (pvs.TCAV_KLYSTRON_SERVICE) is refused after the next `after` "
+                        "(default 0) calls: the klystron stays as it was",
 }
 OPS = {"preq_feedback": "on/off: the BC11 bunch-length feedback writing PREQ",
        "l2_feedback": "on/off: the LI12-14 bunch-length trim moving the subbooster setpoints",
-       "tcav": f"one of {tcav.MODES}: the toggler running, the TCAV off, or parked at one polarity",
+       "tcav": f"one of {tcav.MODES}: toggling, Ryan Loney's script running (its writes published at each switch); "
+               "off, the script stopped (its exit writes: at rest), the TCAV then following the writes it gets (the "
+               "kernel's toggler); or parked at one polarity (tcav.py)",
        "beam": "on/off: beam on DTOTR2 (off: for a background)",
        "rate": "10 or 5 Hz",
        "camera_roi": "'live' restores the ROI",
@@ -92,10 +107,15 @@ OPS = {"preq_feedback": "on/off: the BC11 bunch-length feedback writing PREQ",
        "l1_ramp": "deg a minute (machine time): ops detune L1 slowly through both PREQs; 0 stops",
        "l2_klystron_ramp": "deg a minute of L2's phase: ops detune one L2 klystron (LI13 3) through SCP: the beam and that "
                            "klystron's phase readback move, the subbooster setpoints don't; 0 stops",
-       "movers": "'2026-11-27' (two outside the trained +-0.75 mm) or 'inside'",
+       "movers": "'2026-11-27' (two outside the trained +-0.75 mm), '2026-12-03' (the 12-03/04 setpoints, "
+                 "bc20.AT_1203, each pot keeping its offset) or 'inside' (all eight as sim/pv_values.json has them)",
        "drift": f"one of {list(model.DRIFT)}",
        "l1_jump": "deg: the beam's L1 phase jumps", "l2_jump": "deg: the beam's L2 phase jumps",
-       "recentre": "True: ops retune the beam back to where the sim started (drift, wander and jumps to 0)"}
+       "recentre": "True: ops retune the beam back to where the sim started (drift, wander and jumps to 0)",
+       "sext_gui": "server/local: the sextupole GUI in SERVER mode moves the movers to their setpoints; local doesn't",
+       "bc20_feedback": "on/off: the BC20 energy feedback (on at hand-over, as on 12-14; off for slice scans)",
+       "laser_delay": "ps: ops step the pulse-stacker delay (TDES and TACT) by this",
+       "mover_nudge": "{'axis': ..., 'mm': ...}: someone moves a mover's setpoint in the sextupole GUI"}
 
 
 def stamp(t: float, pulse_id: int | None = None) -> tuple[int, int]:
@@ -130,6 +150,27 @@ class Setpoint(ChannelDouble):
         return await self.machine.put_preq(self, data)
 
 
+class Toggled:
+    """A PV the XTCAV toggler writes: clients may write it, and each client write goes in the sim's TCAV log."""
+
+    def __init__(self, machine, name, **kw):
+        super().__init__(**kw)
+        self.machine, self.pvname = machine, name
+
+    async def verify_value(self, data):
+        data = await super().verify_value(data)
+        self.machine.tcav_log(self.pvname, self.enum_strings.index(data) if isinstance(data, str) else data)
+        return data
+
+
+class ToggledDouble(Toggled, ChannelDouble):
+    pass
+
+
+class ToggledEnum(Toggled, ChannelEnum):
+    pass
+
+
 class SimContext(Context):
     """caproto's server, where a hidden PV doesn't answer searches (a dead PV: hide() disconnects its channels)."""
     hidden: set = set()
@@ -141,7 +182,7 @@ class SimContext(Context):
 
 
 class Machine:
-    def __init__(self, state="E331", speed=1.0, drift="nominal", mismatch=None, seed=None):
+    def __init__(self, state="E331", speed=1.0, drift="nominal", mismatch=None, seed=None, slice_scan=None):
         self.rng = np.random.default_rng(seed)
         self.beam = model.Beam(state, drift, mismatch, seed=None if seed is None else seed + 1)
         self.camera = camera.Camera(seed=None if seed is None else seed + 2)
@@ -151,7 +192,9 @@ class Machine:
         self.pulse_id = int(self.rng.integers(PULSE_ID_PERIOD // 36)) * 36
         self.faults: dict[str, dict] = {}
         self.ops = {"preq_feedback": "off", "l2_feedback": "off", "tcav": "toggling", "beam": "on", "rate": 10,
-                    "movers": "inside", "l1_ramp": 0.0, "l2_klystron_ramp": 0.0}
+                    "movers": "inside", "l1_ramp": 0.0, "l2_klystron_ramp": 0.0, "sext_gui": "server",
+                    "bc20_feedback": "on"}
+        self.bc20 = bc20.BC20(VALUES, slice_scan)
         self._ramped: dict[str, float] = {}     # when each ramp last moved
         self.klystron_ramp = 0.0                # LI13 3's phase moved by the L2 klystron ramp, deg
         self.schedule: list[tuple[float, dict]] = []
@@ -166,6 +209,7 @@ class Machine:
         self.effective_l2 = 0.0             # the knob's change the beam has (posted)
         self.feedback_hold = None
         self.log = None
+        self.tcav_log_path = None
         self._next = {}                     # name -> machine time of its next slow update
         self.pending: list[tuple] = []      # what a command asked for, done after it: ("write", name, value),
                                             # ("hide", names), ("show", names)
@@ -192,12 +236,23 @@ class Machine:
             value=self.camera.frame(None), max_length=1292 * 964)
         db[pvs.TCAV_AMPLITUDE] = Double(value=TCAV_MV, precision=3, units="Megavolt")
         db[pvs.TCAV_PHASE] = Double(value=90.0, precision=3, units="deg")
+        db[pvs.TCAV_ENABLE] = ToggledEnum(self, pvs.TCAV_ENABLE, value="Disabled", enum_strings=["Disabled", "Enabled"])
+        for name, v in zip(pvs.TCAV_PAD_DELAYS, tcav.REST["delays"]):
+            db[name] = ToggledDouble(self, name, value=v, precision=1, units="ns")
+        db[pvs.TCAV_PHASE_SETPOINT] = ToggledDouble(self, pvs.TCAV_PHASE_SETPOINT, value=tcav.REST["setpoint"],
+                                                    precision=3, units="deg")
+        db[pvs.TCAV_ON_BEAM] = Double(value=0.0)
         for name, d in VALUES.items():
+            if name in db:
+                continue
             if name in pvs.L1_SETPOINTS:
                 db[name] = Setpoint(self, value=float(d["value"]), precision=4, units=(d["units"] or "")[:8])
-            else:
+            elif name not in self.bc20.db:              # the movers' setpoints and pots are BC20's (bc20.py)
                 db[name] = Double(value=float(d["value"]), precision=4, units=(d["units"] or "")[:8])
-        return db
+        twice = set(db) & set(self.bc20.db)
+        if twice:
+            raise RuntimeError(f"served twice: {sorted(twice)}")
+        return {**db, **self.bc20.db}
 
     # ----- the loop ---------------------------------------------------------------------------------------------
     async def run(self):
@@ -211,6 +266,7 @@ class Machine:
         day = flight.DATA / f"{datetime.date.today():%Y-%m-%d}_SIM"
         day.mkdir(parents=True, exist_ok=True)
         self.log = open(day / f"truth_{datetime.datetime.now():%H%M%S}.jsonl", "a")
+        self.tcav_log_path = day / f"tcav_{datetime.datetime.now():%H%M%S}.jsonl"
         print("ready", flush=True)
 
     async def _loop(self):
@@ -223,6 +279,8 @@ class Machine:
             self.beam.advance(dt)
             self.pulse_id = (self.pulse_id + int(round(360 * dt))) % PULSE_ID_PERIOD
             await self._shot(time.time())
+            await self.bc20.tick(self._write, dt, time.time(), self.pulse_id, self.ops["rate"],
+                                 self.ops["beam"] == "on" and "beam_trip" not in self.faults)
             await self._slow(time.time())
             for at, cmd in [s for s in self.schedule if s[0] <= self.time]:
                 self.schedule.remove((at, cmd))
@@ -244,13 +302,20 @@ class Machine:
         """One shot: TCAV readbacks at 30 Hz, the beam-rate PVs, then the frame, all with the shot's pulse ID."""
         pid = self.pulse_id
         beam_on = self.ops["beam"] == "on" and "beam_trip" not in self.faults
-        reading = self.beam.reading()
+        reading = self._reading()
+        if self.toggler.mode == "off":                  # no script: the TCAV as its PVs and the klystron say
+            self.toggler.follow(self.time, self._enable(), tuple(self.pvdb[n].value for n in pvs.TCAV_PAD_DELAYS),
+                                self.pvdb[pvs.TCAV_PHASE_SETPOINT].value)
         readbacks = []                                  # 30 Hz: two pulses before the shot's, and the shot's own
         for k in (2, 1, 0):
             a, p = self.toggler.readback(self.time - k / 30)
             if "tcav_phase_offset" in self.faults and abs(abs(p) - 90) < 5:
                 p += self.faults["tcav_phase_offset"].get("deg", 1.5)
             readbacks.append((t - k / 30, (pid - 12 * k) % PULSE_ID_PERIOD, a, p))
+        switched = self.toggler.switch(self.time)       # the script's writes at a new window, stamped at its start
+        if switched is not None:
+            start, values = switched
+            await self._publish_tcav(values, t - (self.time - start) / self.speed, "script")
         for when, pulse, a, p in readbacks[:2]:
             await self._write(pvs.TCAV_AMPLITUDE, a, when, pulse)
             await self._write(pvs.TCAV_PHASE, p, when, pulse)
@@ -264,6 +329,33 @@ class Machine:
         if "camera_stopped" not in self.faults:
             look = self._look(reading, charge) if charge > 0 else None
             await self._write(pvs.CAMERA, self.camera.frame(look), t, pid)
+
+    def _enable(self) -> int:
+        return int(self.pvdb[pvs.TCAV_ENABLE].value in ("Enabled", 1))
+
+    async def _publish_tcav(self, values: dict, t: float, by: str):
+        """The toggler's writes, in the script's order (the klystron, whose on-beam PV follows; the enable, the PAD
+        delays, the phase setpoint), stamped `t`; logged as `by`'s."""
+        await self._write(pvs.TCAV_ON_BEAM, float(values["on_beam"]), t)
+        await self._write(pvs.TCAV_ENABLE, ["Disabled", "Enabled"][values["enable"]], t)
+        for name, v in zip(pvs.TCAV_PAD_DELAYS, values["delays"]):
+            await self._write(name, float(v), t)
+        await self._write(pvs.TCAV_PHASE_SETPOINT, float(values["setpoint"]), t)
+        self.tcav_log("switch", values, by)
+
+    def tcav_log(self, what: str, value, by: str = "client"):
+        """One line of the TCAV log: a client's write or klystron call, the script's switch, ops' mode change."""
+        if self.tcav_log_path is not None:
+            with open(self.tcav_log_path, "a") as f:
+                f.write(json.dumps({"time": time.time(), "machine_s": round(self.time, 3), "by": by, "what": what,
+                                    "value": value, "mode": self.toggler.mode}, default=str) + "\n")
+
+    def _reading(self) -> dict:
+        """What the machine model reads at the beam's phases, the spacing moved by BC20's S2 x movers (bc20.py)."""
+        r = dict(self.beam.reading())
+        for key in ("bunch_spacing", "bunch_spacing_cloud"):
+            r[key] = r[key] + self.bc20.spacing_offset()
+        return r
 
     def _look(self, reading: dict, charge: float) -> dict:
         j, r = JITTER, self.rng
@@ -433,6 +525,8 @@ class Machine:
         for kind, *what in todo:
             if kind == "write":
                 await self._write(*what, time.time())
+            elif kind == "tcav":
+                await self._publish_tcav(what[0], time.time(), "ops")
             elif kind == "hide":
                 await self._hide(what[0])
             elif kind == "show":
@@ -460,6 +554,16 @@ class Machine:
                 self.sbst[name] += cmd["delta"]
                 self.post_at[name] = self.time + float(self.rng.uniform(0.3, 1.2))
             return {"delta": cmd["delta"]}
+        if kind == "_trim":
+            if "magnet_error" in self.faults:
+                f = self.faults["magnet_error"]
+                if f.setdefault("passed", 0) >= int(f.get("after", 0)):
+                    raise RuntimeError("SLC magnet error: limit check failed, nothing trimmed (sim fault magnet_error)")
+                f["passed"] += 1
+            self.pending += self.bc20.trim(cmd["names"], cmd["values"], cmd["magfunc"], cmd["limitcheck"])
+            return {"trimmed": len(cmd["names"])}
+        if kind == "_klystron":
+            return self._klystron(cmd["value"], cmd["beam"])
         if kind == "fault":
             return self._fault(cmd["name"], cmd.get("args") or {})
         if kind == "clear":
@@ -475,6 +579,24 @@ class Machine:
             return self.status()
         raise ValueError(f"unknown command {cmd}")
 
+    def _klystron(self, value: str, beam: str) -> dict:
+        """The XTCAV klystron's call (VALUE 1 / 0 on BEAM 10, as slc_klys.react / deact send it): on or off the beam;
+        its on-beam PV follows. Refused under fault klystron_refused, nothing changed."""
+        f = self.faults.get("klystron_refused")
+        if f is not None:
+            if f.setdefault("passed", 0) >= int(f.get("after", 0)):
+                self.tcav_log("klystron refused", value)
+                raise RuntimeError(f"AIDA-PVA {pvs.TCAV_KLYSTRON_SERVICE}: VALUE {value} BEAM {beam} refused "
+                                   "(sim fault klystron_refused)")
+            f["passed"] += 1
+        if beam != "10" or value not in ("0", "1"):
+            self.tcav_log("klystron refused", value)
+            raise ValueError(f"refused: VALUE {value} BEAM {beam}")
+        self.toggler.on_beam = int(value)
+        self.pending.append(("write", pvs.TCAV_ON_BEAM, float(value)))
+        self.tcav_log("klystron", int(value))
+        return {"value": float(value)}
+
     def _fault(self, name: str, args: dict) -> dict:
         if name not in FAULTS:
             raise ValueError(f"fault {name!r}: one of {sorted(FAULTS)}")
@@ -485,6 +607,12 @@ class Machine:
             self._camera_roi(dict(camera.LIVE, MinX_RBV=450, SizeX_RBV=204, ArraySizeX_RBV=204, ArraySize0_RBV=204))
         elif name in ("pv_dead", "slc_dead", "gateway_down"):
             self.pending.append(("hide", self._dead(name, args)))
+        elif name == "mover_stuck":
+            axis = args.get("axis", "S1EL_y")
+            if axis not in pvs.MOVER_AXES:
+                del self.faults[name]
+                raise ValueError(f"mover_stuck: axis one of {list(pvs.MOVER_AXES)}")
+            self.bc20.stuck = {axis}
         elif name == "klystron_trip":
             g = list(self.beam.mismatch["gain"])
             self.beam.set_mismatch({**self.beam.mismatch, "gain": (g[0], 0.85 * g[1])})
@@ -503,6 +631,8 @@ class Machine:
                 still = set().union(*[self._dead(o, self.faults[o]) for o in ("pv_dead", "slc_dead", "gateway_down")
                                       if o in self.faults])
                 self.pending.append(("show", set(self._dead(n, args)) - still))
+            elif n == "mover_stuck":
+                self.bc20.stuck = set()
             elif n == "klystron_trip":
                 g = list(self.beam.mismatch["gain"])
                 self.beam.set_mismatch({**self.beam.mismatch, "gain": (g[0], g[1] / 0.85)})
@@ -522,8 +652,10 @@ class Machine:
             if self.ops[what] == "on":
                 self.l2_feedback_hold = {n: self.sbst[n] for n in pvs.MULTIKNOB_MOVES}
         elif what == "tcav":
-            self.toggler.set_mode(value)
+            values = self.toggler.set_mode(value)
             self.ops[what] = value
+            if values is not None:                      # the script's exit writes, or the parked state
+                self.pending.append(("tcav", values))
         elif what == "beam":
             self.ops[what] = _onoff(value)
         elif what == "rate":
@@ -539,9 +671,24 @@ class Machine:
                 self.sbst[name] += float(value)
                 self.post_at[name] = self.time + float(self.rng.uniform(0.3, 1.2))
         elif what == "movers":
-            values = MOVERS_1127 if value == "2026-11-27" else {n: VALUES[n]["value"] for n in MOVERS_1127}
-            self.pending += [("write", name, v) for name, v in values.items()]
+            if value == "2026-12-03":
+                values = self.bc20.at_1203()
+            else:
+                values = MOVERS_1127 if value == "2026-11-27" else {n: VALUES[n]["value"] for pair in
+                                                                    pvs.MOVER_AXES.values() for n in pair}
+            self.pending += self.bc20.place(values)
             self.ops[what] = value
+        elif what == "sext_gui":
+            if value not in ("server", "local"):
+                raise ValueError("sext_gui: server or local")
+            self.ops[what] = self.bc20.gui = value
+        elif what == "bc20_feedback":
+            self.ops[what] = self.bc20.feedback = _onoff(value)
+        elif what == "laser_delay":
+            self.pending += self.bc20.step_delay(float(value))
+        elif what == "mover_nudge":
+            sp = pvs.MOVER_AXES[value["axis"]][0]
+            self.pending.append(("write", sp, float(self.pvdb[sp].value) + float(value["mm"])))
         elif what == "drift":
             self.beam.set_drift(value)
         elif what == "l1_jump":
@@ -572,7 +719,7 @@ class Machine:
     # ----- what the operator can't see ----------------------------------------------------------------------------
     def truth(self) -> dict:
         b = self.beam
-        r = b.reading()
+        r = self._reading()
         return {"machine_s": round(self.time, 2), "state": self.state, "phases_deg": b.phases().round(4).tolist(),
                 "start_deg": list(b.home), "written_deg": b.written.round(4).tolist(),
                 "drift_deg": b.drift.round(4).tolist(), "wander_deg": b.wander.round(4).tolist(),
@@ -583,12 +730,18 @@ class Machine:
                                   "split_valid": round(r["screen_valid_deployed"], 3)},
                 "true": {"spacing_um": round(1e6 * r["bunch_spacing_cloud"], 2),
                          "drive_sigma_z_um": round(1e6 * r["drive_sigma_z_cloud"], 2)},
-                "faults": dict(self.faults), "ops": dict(self.ops)}
+                "faults": dict(self.faults), "ops": dict(self.ops), "bc20": self.bc20.truth(),
+                "tcav": {"mode": self.toggler.mode, "state": self.toggler.state(self.time),
+                         "streak": self.toggler.polarity(self.time), "enable": self._enable(),
+                         "delays": [self.pvdb[n].value for n in pvs.TCAV_PAD_DELAYS],
+                         "setpoint": self.pvdb[pvs.TCAV_PHASE_SETPOINT].value, "on_beam": self.toggler.on_beam}}
 
     def status(self) -> dict:
-        return {"machine_s": round(self.time, 2), "state": self.state, "speed": self.speed,
+        return {"machine_s": round(self.time, 2), "pid": os.getpid(), "ports": flight.PORTS, "state": self.state,
+                "speed": self.speed,
                 "drift": self.beam.drift_preset, "mismatch": self.beam.mismatch, "calibration_um_per_deg": CALIBRATION,
-                "tcav_MV": TCAV_MV, "faults": dict(self.faults), "ops": dict(self.ops),
+                "tcav_MV": TCAV_MV, "tcav_log": str(self.tcav_log_path), "faults": dict(self.faults),
+                "ops": dict(self.ops),
                 "scheduled": [{"at_machine_s": round(at, 1), **cmd} for at, cmd in self.schedule]}
 
     def _log(self):
@@ -611,7 +764,9 @@ def serve_pva(machine: Machine):
     from p4p.server.thread import SharedPV
 
     knob = SharedPV(nt=NTScalar("d"), initial=0.0)
+    magnets = SharedPV(nt=NTScalar("d"), initial=0.0)
     control = SharedPV(nt=NTScalar("s"), initial="")
+    klystron = SharedPV(nt=NTScalar("d"), initial=0.0)
 
     @knob.rpc
     def turn(pv, op):
@@ -623,6 +778,30 @@ def serve_pva(machine: Machine):
             return
         op.done(NTScalar("d").wrap(delta))
 
+    @magnets.rpc
+    def trim(pv, op):
+        """The magnet service (actuate.trim_strengths): TRIM the named sextupole supplies' BDES, as bc20.BC20.trim."""
+        query = op.value().query
+        try:
+            n = machine.call({"cmd": "_trim", "names": [str(s) for s in query.VALUE.names],
+                              "values": [float(v) for v in query.VALUE.values], "magfunc": str(query.MAGFUNC),
+                              "limitcheck": str(query.LIMITCHECK)})["trimmed"]
+        except Exception as e:
+            op.done(error=str(e))
+            return
+        op.done(NTScalar("d").wrap(float(n)))
+
+    @klystron.rpc
+    def switch(pv, op):
+        """The XTCAV klystron's AIDA-PVA call (actuate.switch_klystron): VALUE 1 / 0 with BEAM 10."""
+        query = op.value().query
+        try:
+            value = machine.call({"cmd": "_klystron", "value": str(query.VALUE), "beam": str(query.BEAM)})["value"]
+        except Exception as e:
+            op.done(error=str(e))
+            return
+        op.done(NTScalar("d").wrap(value))
+
     @control.rpc
     def command(pv, op):
         try:
@@ -631,7 +810,8 @@ def serve_pva(machine: Machine):
         except Exception as e:
             op.done(error=str(e))
 
-    server = Server(providers=[{pvs.MULTIKNOB_SERVICE: knob, flight.CONTROL: control}])
+    server = Server(providers=[{pvs.MULTIKNOB_SERVICE: knob, pvs.MAGNET_SERVICE: magnets,
+                                pvs.TCAV_KLYSTRON_SERVICE: klystron, flight.CONTROL: control}])
     return server
 
 
@@ -642,8 +822,10 @@ def main():
     ap.add_argument("--drift", default="nominal")
     ap.add_argument("--mismatch", default=None, help="JSON, e.g. '{\"gain\": [0.8, 0.7]}'")
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--slice-scan", default=None, help="a recorded slice-BPM scan (.h5) the event definitions replay")
     a = ap.parse_args()
-    machine = Machine(a.state, a.speed, a.drift, json.loads(a.mismatch) if a.mismatch else None, a.seed)
+    machine = Machine(a.state, a.speed, a.drift, json.loads(a.mismatch) if a.mismatch else None, a.seed,
+                      a.slice_scan)
     server = serve_pva(machine)
     try:
         asyncio.run(machine.run())

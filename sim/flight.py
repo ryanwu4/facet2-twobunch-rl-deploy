@@ -28,6 +28,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DATA = REPO / "data" / "sim"
 PORTS = {"ca": 5164, "pva": 5175, "pva_broadcast": 5176}
+if os.environ.get("TWOBUNCH_SIM_PORTS"):       # "CA,PVA,PVA broadcast", e.g. "5264,5275,5276": a second sim on a host
+    PORTS = dict(zip(PORTS, (int(p) for p in os.environ["TWOBUNCH_SIM_PORTS"].split(","))))   # whose defaults are taken
 CONTROL = "SIM:CTRL"
 SPEEDS = {"real": 1.0, "fast": 4.0}
 CAPTURE_S = {"real": 15, "fast": 4}             # a step's capture: the same frames either way
@@ -64,6 +66,19 @@ def attach() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
 
 
+def slice_scan() -> Path | None:
+    """The recorded 12-04 slice-BPM scan the sim's event definitions replay (bc20.py): SIM_SLICE_SCAN, else the one the
+    tests use in SLICE_SCANS (tests/conftest.py), else next to this repo; None if not found (scans then fail their
+    checks)."""
+    from . import bc20
+
+    for path in (os.environ.get("SIM_SLICE_SCAN"), Path(os.environ.get("SLICE_SCANS", "")) / bc20.SCAN,
+                 REPO.parent / "XTCAV_analysis/slice_bpm/2026-12-04" / bc20.SCAN):
+        if path and Path(path).is_file():
+            return Path(path)
+    return None
+
+
 def start(state: str = "E331", speed: str = "fast", drift: str = "nominal", mismatch: dict | None = None,
           seed: int | None = None, restart: bool = False) -> dict:
     """Attach, then start the simulated machine: machine state `state` (E331, E300 or golden: the machine model's
@@ -90,6 +105,8 @@ def start(state: str = "E331", speed: str = "fast", drift: str = "nominal", mism
         cmd += ["--mismatch", json.dumps(mismatch)]
     if seed is not None:
         cmd += ["--seed", str(seed)]
+    if slice_scan() is not None:
+        cmd += ["--slice-scan", str(slice_scan())]
     with open(log, "w") as out:
         server = subprocess.Popen(cmd, cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO)}, stdout=out,
                                   stderr=subprocess.STDOUT, start_new_session=True)
@@ -126,7 +143,8 @@ def ready(recentre: bool = False) -> dict:
     The machine state and what was written stay."""
     clear()
     for what, value in (("preq_feedback", "off"), ("l2_feedback", "off"), ("tcav", "toggling"), ("beam", "on"),
-                        ("rate", 10), ("camera_roi", "live"), ("l1_ramp", 0), ("l2_klystron_ramp", 0)) + (
+                        ("rate", 10), ("camera_roi", "live"), ("l1_ramp", 0), ("l2_klystron_ramp", 0),
+                        ("sext_gui", "server")) + (
                             (("recentre", True),) if recentre else ()):
         ops(what, value)
     return status()
@@ -193,11 +211,16 @@ DEAD = ("pv_dead", "slc_dead", "gateway_down")
 
 def clear(name: str | None = None) -> dict:
     """End fault `name`, or all of them. Ending a dead-PV fault also drops this Python's Channel Access connections
-    (epics.ca.clear_cache), so the PVs reconnect at once: libca would retry their searches only slowly."""
+    (epics.ca.clear_cache), so the PVs reconnect at once: libca would retry their searches only slowly. clear_cache
+    leaves the thread on a new CA context; it goes back to libca's initial one, which the package's threads attach to
+    (epics.ca.use_initial_context, in actuate.start_toggler and session.start_pv_log, refuses another)."""
     had = set(status()["faults"])
     out = _call({"cmd": "clear", "name": name})
     if had & set(DEAD) and (name is None or name in DEAD) and "epics" in sys.modules:
-        sys.modules["epics"].ca.clear_cache()
+        ca = sys.modules["epics"].ca
+        ca.clear_cache()
+        ca.detach_context()
+        ca.use_initial_context()
     return out
 
 
