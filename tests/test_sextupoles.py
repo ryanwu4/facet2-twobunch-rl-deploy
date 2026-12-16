@@ -1,6 +1,7 @@
 """sextupoles.py, calibration and correction, with the writes on the soft IOC (pots follow setpoints) and a simulated
 beam: the features are linear in the mover setpoints (a response near the 12-04 measured columns' size), plus noise
 and drift. They run only where the soft IOC's DAQ data are (conftest.py)."""
+import itertools
 import json
 import time
 
@@ -8,7 +9,7 @@ import numpy as np
 import pytest
 
 from conftest import needs_daq
-from test_actuate_sextupoles import sext  # noqa: F401 (fixture)
+from test_actuate_sextupoles import AT_1203, at_1203, lines, sext  # noqa: F401 (fixtures)
 from twobunch_deploy import actuate, machine, pvs, session, sextupoles
 
 RNG = np.random.default_rng(12)
@@ -85,11 +86,71 @@ def test_calibrate_recovers_the_response(sext):
 
 @needs_daq
 def test_calibration_shifts_a_centre_near_the_limit(sext, capsys):
-    actuate.arm("test", movers={"absolute": 1.6}, lps=False)      # S1ER_y's setpoint is 1.4 on the soft IOC
+    actuate.arm("test", movers={"absolute": 1.2}, lps=False)      # S2ER_y's setpoint is 1.0 on the soft IOC
     beam = Beam(np.zeros(len(sextupoles.FEATURES)), actuate.mover_setpoints())
-    cal = sextupoles.calibrate(beam, steps={"S1ER_y": 0.5}, runs=8)
-    assert cal["centre"]["S1ER_y"] == pytest.approx(cal["start"]["S1ER_y"] - 0.32, abs=1e-6)
+    cal = sextupoles.calibrate(beam, steps={"S2ER_y": 0.5}, runs=8, axes=["S2ER_y"])   # alone: with S2_opp_x's +-0.2
+    assert cal["centre"]["S2ER_y"] == pytest.approx(cal["start"]["S2ER_y"] - 0.32, abs=1e-6)   # S2ER's cams add 0.006
     assert "centre shifted" in capsys.readouterr().out
+
+
+@needs_daq
+def test_bounds_keep_the_cams_reach(at_1203):
+    """At the 12-03/04 setpoints every corner of _bounds()'s box is inside the cams' reach with the session's reach in
+    hand, the binding one on it (S1EL, 0.29 mm out on x and y); a step past that corner is not."""
+    actuate.arm("test", movers=True, lps=False)
+    reach, axes = actuate.state()["write"]["mover"]["reach"], list(sextupoles.AXES)
+    lo, hi = sextupoles._bounds(axes, actuate.state()["write"]["mover"])
+
+    def margins(x):
+        d = sextupoles.movers(x)
+        return [actuate.cam_margin(AT_1203[g + "_x"] + d.get(g + "_x", 0.0), AT_1203[g + "_y"] + d.get(g + "_y", 0.0))
+                for g in pvs.MOVER_ROLL]
+
+    assert hi[axes.index("S1EL_x")] == pytest.approx(0.287, abs=1e-3)
+    assert lo[axes.index("S1EL_y")] == pytest.approx(-0.287, abs=1e-3)
+    worst = max(max(margins(dict(zip(axes, corner)))) for corner in itertools.product(*zip(lo, hi)))
+    assert worst == pytest.approx(-reach, abs=1e-5)
+    assert margins({"S1EL_x": hi[axes.index("S1EL_x")] + 0.01, "S1EL_y": lo[axes.index("S1EL_y")] - 0.01})[0] > -reach
+
+
+@needs_daq
+def test_calibration_shifts_a_centre_in_from_the_cams(at_1203, capsys):
+    """At the 12-03/04 setpoints the design's S1EL corner (1.1, -1.5) is 0.25 mm of lift out of reach: reach() says so,
+    the calibration moves S1EL's centre in along x and y (0.21 mm each) and the others not, every setpoint it writes
+    keeps the session's reach (no write refused, every pot arrived), and it ends where it started."""
+    actuate.arm("test", movers=True, lps=False)
+    start = actuate.mover_setpoints()
+    sextupoles.reach()
+    cal = sextupoles.calibrate(Beam(np.zeros(len(sextupoles.FEATURES)), start), runs=8)
+    out = capsys.readouterr().out
+    assert "S1EL: x +0.600, y -1.000 mm, roll +0.00 mrad: 0.456 mm of cam lift to spare" in out
+    assert "(+-0.5, +-0.5 mm) OUT by 0.251 mm" in out and "centre shifted" in out
+    shift = {a: cal["centre"][a] - cal["start"][a] for a in sextupoles.AXES}
+    assert shift.pop("S1EL_x") == pytest.approx(-0.213, abs=1e-3)
+    assert shift.pop("S1EL_y") == pytest.approx(0.213, abs=1e-3)
+    assert all(abs(d) < 1e-9 for d in shift.values())
+    reach, now = actuate.state()["write"]["mover"]["reach"], dict(start)
+    writes = [e for e in lines(session.local(actuate.state()["ledger"]))[1:] if e["state"] == "done"]
+    for e in writes:
+        now.update(e["after"])
+        assert e["arrived"] and all(actuate.cam_margin(now[g + "_x"], now[g + "_y"]) <= -reach + 1e-6
+                                    for g in pvs.MOVER_ROLL)
+    assert actuate.mover_setpoints() == pytest.approx(start, abs=1e-6)
+
+
+@needs_daq
+def test_return_test_from_the_1203_setpoints(at_1203, monkeypatch):
+    """A return test at the 12-03/04 setpoints: each detune within the room _bounds() leaves there, every trial
+    corrects, and the movers come back."""
+    actuate.arm("test", movers=True, lps=False)
+    axes = list(sextupoles.AXES)
+    lo, hi = sextupoles._bounds(axes, actuate.state()["write"]["mover"])
+    beam = Beam(RNG.normal(0, 30, len(sextupoles.FEATURES)), actuate.mover_setpoints())
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    trials = sextupoles.return_test(beam, {"measured": true_axes()}, NOISE, blocks=2, seed=3)
+    assert len(trials) == 2 and all(t["within"] or t["stop"].startswith("the noise floor") for t in trials)
+    assert all(lo[axes.index(a)] <= d <= hi[axes.index(a)] for t in trials for a, d in t["detune"].items())
+    assert all(abs(v) < 1e-6 for v in actuate.state()["net"]["mover"].values())
 
 
 @needs_daq
@@ -551,12 +612,12 @@ def test_an_axis_left_out(sext, monkeypatch):
     with pytest.raises(ValueError, match="axes"):
         sextupoles.correct(beam, cal["R"], cal["noise"])
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
-    sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] + 0.9})        # 0.1 mm from the budget on one side
+    sextupoles.go_to({"S2ER_y": sextupoles.where()["S2ER_y"] - 0.9})        # 0.1 mm from the budget on one side
     with pytest.raises(ValueError, match="an axis left out"):       # the sign policy reads all seven columns: refused
         sextupoles.return_test(beam, {"mbrl": ("sx_movers_sign_v1", cal["R"])}, cal["noise"], axes=used)   # before
-    assert sextupoles.where()["S2ER_y"] == pytest.approx(0.9, abs=1e-6) and not sextupoles._stopped        # any move
+    assert sextupoles.where()["S2ER_y"] == pytest.approx(-0.9, abs=1e-6) and not sextupoles._stopped       # any move
     trials = sextupoles.return_test(beam, {"measured": cal["R"]}, cal["noise"], blocks=3, seed=1, axes=used)
     assert len(trials) == 3 and all("S1EL_y" not in t["detune"] for t in trials)
-    assert all(t["detune"].get("S2ER_y", -1) < 0 for t in trials)           # only away from the budget
+    assert all(t["detune"].get("S2ER_y", 1) > 0 for t in trials)            # only away from the budget
     net = actuate.state()["net"]["mover"]
-    assert abs(net.get("S1EL_y", 0.0)) < 1e-9 and net["S2ER_y"] == pytest.approx(0.9, abs=1e-6)
+    assert abs(net.get("S1EL_y", 0.0)) < 1e-9 and net["S2ER_y"] == pytest.approx(-0.9, abs=1e-6)
