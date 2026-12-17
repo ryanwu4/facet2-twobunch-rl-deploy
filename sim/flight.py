@@ -127,12 +127,33 @@ def start(state: str = "E331", speed: str = "fast", drift: str = "nominal", mism
     return s
 
 
+_clock_scaled = False
+
+
+def _scale_clock() -> None:
+    """In fast mode, once per Python: the switch tags' guards (acquire.ON_GUARD, OFF_GUARD) and this Python's TCAV
+    toggler cycle (pvs.TCAV_ON_S, TCAV_OFF_S) divided by the sim's speed. The sim toggles the TCAV on its own clock,
+    but the frames' and the switches' timestamps and the toggler's waits are wall time: at 4x, a 1.0 s on guard would
+    cover the whole 1 s on window and tag no + or - frame (12-16). As the rehearsal harness and sim/tests do for
+    themselves, so start() leaves it to console()."""
+    global _clock_scaled
+    speed = status()["speed"]
+    if _clock_scaled or speed == 1:
+        return
+    from twobunch_deploy import acquire, pvs
+    for module, name in ((pvs, "TCAV_ON_S"), (pvs, "TCAV_OFF_S"), (acquire, "ON_GUARD"), (acquire, "OFF_GUARD")):
+        setattr(module, name, getattr(module, name) / speed)
+    _clock_scaled = True
+    print(f"fast mode ({speed:g}x): the switch tags' guards and this kernel's TCAV toggler cycle divided by {speed:g}")
+
+
 def console() -> None:
     """For console.ipynb on the flight-sim kernel (sim/jupyter): attach, and start the sim in real time unless one
     runs. The sim's own calls: import sim.flight as sim."""
     attach()
     if not running():
         start(speed="real")
+    _scale_clock()
     print("this kernel reads and writes the flight sim, not the machine (data under data/sim/). "
           "Sim controls: import sim.flight as sim; sim.help()")
 

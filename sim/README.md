@@ -106,6 +106,8 @@ The package's own waits stay in wall-clock time at either speed:
 - the 60 s expiry of an approval;
 - `plan.hold(..., minutes=...)` and `plan.watch(..., minutes=...)`. The default 30-minute hold is two machine hours in fast mode.
 
+The TCAV's switches are the exception. In fast mode the sim toggles the TCAV 4× faster too, so the *Two-bunch flight sim* kernel divides the switch tags' guards (`acquire.ON_GUARD`, `OFF_GUARD`) and the kernel's own toggler cycle (`pvs.TCAV_ON_S`, `TCAV_OFF_S`) by 4, and say so. Without that, the 1.0 s on guard covers the whole 1 s on window and the switch tags find no + or − frame. The guided notebook's kernel isn't scaled; its steps read the readback tags.
+
 **The beam drifts** as the handshake assumed. In the nominal setting:
 - 0.5–0.6° rms, reverting to the mean over about 10 minutes;
 - a faster wander of 0.15–0.22°;
