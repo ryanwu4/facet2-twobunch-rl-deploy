@@ -179,7 +179,9 @@ def back() -> None:
             f"{name} ran in the session of {ledger}, which is no longer armed, and its return is counted from that "
             f"session's arm point. Arm, then actuate.undo_all({ledger!r}, kinds={kinds!r}) reverses that session's "
             "writes of those kinds, back to its arm point: for the movers that undoes its corrections too, and needs "
-            "the limits section 9 arms with. Then, or to leave everything where it is: sextupoles.stay()")
+            "the limits section 9 arms with. Then actuate.disarm() and arm again: the session that made the undo "
+            "counts it as its own move, and the end of the block would trim the strengths away again. Then, or to "
+            "leave everything where it is: sextupoles.stay()")
     restore()
     _stopped.clear()                # only once it is back: a return that fails part way can be called again
     print(f"back where {name} started")

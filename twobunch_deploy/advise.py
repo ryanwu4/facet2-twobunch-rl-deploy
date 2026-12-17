@@ -272,7 +272,7 @@ def remove_goal(name: str) -> None:
     _save_goals(goals)
 
 
-def use_goal(name: str, controller: str = "mbrl") -> dict:
+def use_goal(name: str, controller: str = "mbrl", label: str | None = None) -> dict:
     """Start an episode on goal `name` (from the goal store) from the latest reading, which must be valid and taken
     with no write since: the policy's inputs with no history, as training's reset. Prints when the goal was recorded:
     whether an old goal still applies is the operator's call. Manual moves are refused until end_episode(); a running
@@ -283,7 +283,9 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     controller="none": every proposal is no move, so nothing is written (apply() skips zero changes); the no-action
     trial of the December comparison, run and logged as the other two (Ryan 11-28).
     controller="simplex": Nelder-Mead proposes (simplex.py, ops 12-01) in the session's budget box like ES; its moves
-    may be longer than one write (apply() makes them in several), and once converged it parks on its best point."""
+    may be longer than one write (apply() makes them in several), and once converged it parks on its best point.
+    `label`: the plan's name for the trial's controller when it differs (plan.slew's "mbrl:<policy>"), recorded in the
+    log's first line for the monitor's view of the running trial."""
     global _episode, _proposal
     goals = _goals()
     if name not in goals:
@@ -308,6 +310,7 @@ def use_goal(name: str, controller: str = "mbrl") -> dict:
     actuate.episode = name
     print(f"goal {name}, recorded {goal['time']}: {_lengths(goal, [g['key'] for g in policy().manifest['goals']])}")
     return _log({"goal": name, "goal_record": goal, "step_scale": scale, "controller": controller,
+                 **({"label": label} if label else {}),
                  "goals_of": POLICY,    # the policy whose goals every controller is scored on (the monitor reads it)
                  **_proposer_record(chosen), "code_sha256": session.code_sha256(), "reading": latest["reading"].path})
 

@@ -150,7 +150,8 @@ def _episode(path: Path) -> dict:
             runs.append(e)
     for p in proposals:
         p["decision"] = decided.get(p["n"])
-    return {"controller": first.get("controller"), "goal": first.get("goal"), "goal_record": first.get("goal_record"),
+    return {"controller": first.get("label") or first.get("controller"),      # the plan's name ("mbrl:<policy>")
+            "goal": first.get("goal"), "goal_record": first.get("goal_record"),
             "policy": first.get("goals_of") or first.get("policy"), "length_key": length,
             "start": datetime.datetime.fromisoformat(first["time"]) if "time" in first else None,
             "proposals": proposals, "holds": holds, "alerts": alerts, "runs": runs}

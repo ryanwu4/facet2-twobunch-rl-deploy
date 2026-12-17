@@ -156,7 +156,7 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
             settings = dict(es.SETTINGS)
             es.SETTINGS["decay_rate"] = 1.0
             try:
-                advise.use_goal(a, controller)
+                advise.use_goal(a, controller, label=entry if other else None)
             finally:
                 es.SETTINGS.update(settings)
             log = str(advise._episode["log"])

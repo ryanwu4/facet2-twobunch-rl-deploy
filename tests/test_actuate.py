@@ -89,6 +89,30 @@ def test_moves(armed):
 
 
 @needs_daq
+def test_a_read_that_times_out_is_tried_again(armed, monkeypatch):
+    """A setpoint read behind a write that doesn't answer once or twice (12-15 rehearsal: the write stayed pending and
+    every undo refused): tried again, the write done, its undo too. Three times: the timeout, the write pending."""
+    start, ledger, _ = armed
+    real, silent = machine.get, []
+
+    def get(name, as_string=False):
+        if silent and name == pvs.MULTIKNOB_MOVES[0]:
+            silent.pop()
+            raise TimeoutError(f"no answer from {name}")
+        return real(name, as_string=as_string)
+
+    monkeypatch.setattr(machine, "get", get)
+    real_turn = actuate.turn_knob
+    monkeypatch.setattr(actuate, "turn_knob", lambda delta: (real_turn(delta), silent.extend([1, 1]))[0])
+    assert actuate.move_l2(0.3)["state"] == "done" and not silent
+    assert [e["state"] for e in actuate.undo_all()] == ["done"] and actuate.state()["pending"] == []
+    monkeypatch.setattr(actuate, "turn_knob", lambda delta: (real_turn(delta), silent.extend([1, 1, 1]))[0])
+    with pytest.raises(TimeoutError, match="no answer"):
+        actuate.move_l2(0.3)
+    assert lines(ledger)[-1]["state"] == "pending"
+
+
+@needs_daq
 def test_session_settings(fresh):
     """arm() takes the session's budget and step setting: the largest write is the 1x step times the setting, the net
     move stays within the budget, and both are in the ledger's first line. A setting outside pvs.STEP_SCALE, or an

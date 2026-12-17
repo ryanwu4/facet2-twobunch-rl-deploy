@@ -204,6 +204,13 @@ def test_running_trial_and_status(monkeypatch, tmp_path):
     line = monitor.status()
     assert "armed by Crew since 14:02" in line and "net L1 +0.25/1, L2 -0.30/1.5" in line
     assert "running: return es on A, proposal 1 of 32, 0 holds in a row" in line
+    advise.end_episode()                    # a slew's trial of another policy: named as the plan names it
+    feed(monkeypatch, fake(150.0))
+    advise.step(None, 1100.0)
+    advise.use_goal("A", "none", label="mbrl:lpsc_plain_s0")
+    advise._log({"run": "started", "schedule": [["A", 2], ["B", 2]], "armed": True, "minutes": None, "retries": 20})
+    assert monitor.trials()[-1]["controller"] == "mbrl:lpsc_plain_s0"
+    assert "running: slew mbrl:lpsc_plain_s0 on A" in monitor.status()
 
 
 def test_live_goes_on_past_a_failed_view(monkeypatch, capsys):
