@@ -125,6 +125,27 @@ def test_scan_views(monkeypatch):
     monitor.live(every_s=0, iterations=1, save=False)
 
 
+def test_scan_history_after_a_refused_scan(monkeypatch):
+    """The block's first scan refused by the precheck (12-16, the flight sim at 10 Hz) saves no slow PVs: the movers'
+    and strengths' changes count from the first scan that read them, and a PV that didn't answer leaves a gap."""
+    from twobunch_deploy import pvs, sextupoles
+    monkeypatch.setattr(monitor, "_scans", {})
+    folder = session.folder("slice")
+    start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(minutes=5)
+    records = [{"status": "refused", "hold": "not scanned: beam rate: 10.0 Hz", "precheck": {}}]
+    for i in (0, 1, 2):
+        slow = {pv[0]: 0.1 * i for pv in pvs.MOVER_AXES.values()} | {pv[0]: 1000.0 for pv in pvs.STRENGTHS.values()}
+        if i == 1:
+            slow[pvs.MOVER_AXES["S1EL_x"][0]] = None                         # didn't answer in that scan
+        records.append({"slow": slow, "status": f"scan {i}", "hold": None,
+                        "features": {f: float(i) for f in sextupoles.FEATURES}, "objective": {"J": 1e4}})
+    for i, record in enumerate(records):
+        (folder / f"scan_{start + datetime.timedelta(minutes=i):%Y%m%d_%H%M%S}.json").write_text(json.dumps(record))
+    lines = {line.get_label(): line for line in monitor.scan_history().axes[4].lines}
+    assert list(lines["S1EL_y"].get_ydata()) == pytest.approx([0.0, 0.1, 0.2])
+    assert list(lines["S1EL_x"].get_ydata()) == pytest.approx([0.0, 0.2])
+
+
 def test_trials_scores_and_figures(monkeypatch, capsys):
     """The block's trials come back in order with their proposals; each is scored as the deploy simulation scored
     them (mean spacing error over its readings, fraction within 10 um); the figures draw; finished trials' figures,
