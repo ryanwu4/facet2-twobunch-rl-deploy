@@ -1,6 +1,6 @@
 """Channel Access server for the slice-scan tests (test_slicescan.py), a stand-in for what a scan sees of the machine:
 the BC20 jaws as motor records, the BSA event definitions with history buffers that a recorded 12-04 scan fills, the
-beam rate, BC20 energy feedback and TCAV amplitude, and stand-ins for the PVs a scan reads once.
+beam rate, BC20 energy feedback and TCAV amplitude, and stand-ins for the PVs a scan reads once (each a constant).
 
     python tests/slice_ioc.py <recorded scan .h5> <speedup>
 
@@ -61,8 +61,12 @@ edef = {n: {"NAME": ChannelString(value="BSA_other" if n == 1 else ""),
         for n in pvs.EDEF_SLOTS}
 history = {n: {name: ChannelDouble(value=[0.0], max_length=4000) for name in pvs.HISTORY[n]} for n in pvs.EDEF_SLOTS}
 rate, feedback, tcav = ChannelDouble(value=5.0), ChannelDouble(value=0.0), ChannelDouble(value=0.05)
+served = (pvs.BEAM_RATE, pvs.BC20_FEEDBACK, pvs.TCAV_AMPLITUDE)        # above, as the modes set them
 slow = {name: ChannelDouble(value=round(0.1 * i, 3)) for i, name in
-        enumerate([*pvs.MOVERS, *pvs.MAGNETS, *pvs.SLICE_SLOW, *pvs.SLICE_SETPOINTS]) if "TMIT57" not in name}
+        enumerate(dict.fromkeys([*pvs.MOVERS, *pvs.MAGNETS, *pvs.SLICE_SLOW, *pvs.SLICE_SETPOINTS, *pvs.SLOW, *pvs.L1,
+                                 *pvs.L2, *pvs.BLEN, *pvs.DRIFT, *pvs.BEAM, *pvs.MOVER_ROLL.values(),
+                                 *pvs.MOVER_OK.values()]))
+        if "TMIT57" not in name and name not in served}
 slow[pvs.Q0D] = ChannelDouble(value=q0d)
 
 pvdb = {**{pvs.JAWS[side][field]: jaws[side][field] for side in pvs.JAWS for field in pvs.JAWS[side]},

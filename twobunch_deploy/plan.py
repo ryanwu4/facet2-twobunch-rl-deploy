@@ -87,7 +87,8 @@ def block(background, streak_um_per_deg: float, goal: str = "return", seconds: f
 
 def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), seconds: float = 15,
          cut_polarity: str = "+", controllers=CONTROLLERS, seed: int | None = None, record: bool = True,
-         detune: dict | None = None, min_length_um: float | None = None) -> list[dict]:
+         detune: dict | None = None, min_length_um: float | None = None,
+         reverse_below_um: float | None = None) -> list[dict]:
     """One block of slew trials (Ryan 12-14). Needs an armed session at its arm point (net 0). Records goal A where
     the beam is; detunes by SLEW_DETUNE (L1 up, L2 down: the spacing grows), records goal B there and undoes;
     then for each of `controllers` in shuffled order: a valid step at A, use_goal(A, controller), run() through the
@@ -99,7 +100,9 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     `detune` (deg, signed, as given) in place of SLEW_DETUNE, e.g. LENGTH_DETUNE for goals of one spacing and two
     lengths; with `min_length_um`, the block is refused after recording if the goals' lengths (the policy's second
     goal: the drive's sigma_z, the witness's for a witness policy) differ by less (Ryan 12-14: only if the difference
-    is reliable against the noise). The block is also refused if goal B's spacing is outside the policy's trained
+    is reliable against the noise). With `reverse_below_um`, the detune is reversed if goal A's length reads under
+    it (Ryan 12-16: LENGTH_DETUNE shortens the drive ~11 um, and from under ~50 um goal B would fall below the
+    compressed-drive retrain's trained lengths). The block is also refused if goal B's spacing is outside the policy's trained
     range (the 12-14 rehearsal: a goal B at 72 um ran the MBRL slew into the beam alert).
 
     A controller "mbrl:<policy>" (Ryan 12-15) is MBRL with another policy of policies/, on the same goals and in the
@@ -122,6 +125,10 @@ def slew(background, streak_um_per_deg: float, goals: tuple = ("A", "B"), second
     schedule = [(a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS), (a, SLEW_PROPOSALS), (b, SLEW_PROPOSALS)]
     if record:
         _record_goal(background, streak_um_per_deg, a, seconds, cut_polarity)
+        length_a = 1e6 * advise._goals()[a].get(advise.policy().manifest["goals"][1]["key"], np.inf)
+        if reverse_below_um is not None and length_a < reverse_below_um:
+            detune = {k: -v for k, v in detune.items()}
+            print(f"goal {a}'s length {length_a:.1f} um is under {reverse_below_um} um: goal {b} the other way")
         with _safe():
             _detune(detune)
             _record_goal(background, streak_um_per_deg, b, seconds, cut_polarity)
