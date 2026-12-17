@@ -56,3 +56,19 @@ def test_replays_the_reference(policy, k, prior):
 def test_sign_policy_needs_a_response():
     with pytest.raises(ValueError, match="calibration"):
         sx_rl.Proposer("sx_movers_sign_v1", None, np.ones(len(sextupoles.FEATURES)))
+
+
+def test_trained_on_a_calibration(monkeypatch, capsys):
+    """A policy that carries a response (grid_prior.npz) counts as trained on a calibration with that response only,
+    and only while its reference corrections replay."""
+    name = "sx_movers_scratch_v2"
+    with np.load(sx_rl.POLICIES / name / "grid_prior.npz") as g:
+        R = g["R"]
+    assert sx_rl.trained_on(name, {"R": R.tolist()}) == name and "replay here" in capsys.readouterr().out
+    for other in (R * 1.01, R[:, :6]):                          # another night's; an axis left out
+        with pytest.raises(ValueError, match="not trained on this calibration"):
+            sx_rl.trained_on(name, {"R": other.tolist()})
+    propose = sx_rl.Proposer.propose
+    monkeypatch.setattr(sx_rl.Proposer, "propose", lambda self, *a: propose(self, *a) + 1e-6)
+    with pytest.raises(ValueError, match="replay here 1.0e-06 mm off"):
+        sx_rl.trained_on(name, {"R": R.tolist()})
