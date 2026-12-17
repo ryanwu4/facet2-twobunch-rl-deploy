@@ -716,8 +716,8 @@ def scan_history(since=None, axes=None):
     axes[0].legend(fontsize=8, ncol=4, loc="upper right")
     axes[3].semilogy([t for t, _ in good], [r["objective"]["J"] for _, r in good], "k", marker="o", ms=3, lw=1.2)
     axes[3].set_ylabel("J (um urad)")
-    first = scans[0][1].get("slow") or {}
-    movers = {a: pv[0] for a, pv in pvs.MOVER_AXES.items()}
+    first = next((r["slow"] for _, r in scans if r.get("slow")), {})      # the first scan that read them: one the
+    movers = {a: pv[0] for a, pv in pvs.MOVER_AXES.items()}                # precheck refused saved none (12-16)
     strengths = {m: pv[0] for m, pv in pvs.STRENGTHS.items()}
     panels = [(axes[4], "mover setpoint change (mm)", movers, "-", None, "upper left")]
     if alone:
@@ -727,7 +727,8 @@ def scan_history(since=None, axes=None):
                        "lower right"))
     for ax, label, names, style, colours, corner in panels:
         for i, (name, pv) in enumerate(names.items()):
-            points = [(t, r["slow"][pv] - first[pv]) for t, r in scans if pv in first and pv in (r.get("slow") or {})]
+            points = [(t, r["slow"][pv] - first[pv]) for t, r in scans
+                      if first.get(pv) is not None and (r.get("slow") or {}).get(pv) is not None]   # None: no answer
             ax.plot([t for t, _ in points], [d for _, d in points], marker="o", ms=3, lw=1.2, ls=style,
                     color=colours[i] if colours else None, label=name)
         ax.axhline(0, color="0.6", lw=0.8)
