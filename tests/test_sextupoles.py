@@ -226,6 +226,23 @@ def test_return_test(sext, monkeypatch):
 
 
 @needs_daq
+def test_detune(sext):
+    """detune() (the chained demo's first step): two of the given axes moved from where the movers are, each by 0.2-0.4
+    mm within its room; nothing else moves."""
+    actuate.arm("test", movers=True, lps=False)
+    sextupoles.go_to({"S2EL_y": 0.1})
+    axes = ["S1EL_y", "S2EL_y", "S2ER_y"]
+    before = sextupoles.where()
+    room = sextupoles._room(axes, before)
+    move = sextupoles.detune(axes, seed=2)
+    after = sextupoles.where()
+    assert len(move) == sextupoles.DETUNE_AXES and set(move) <= set(axes)
+    assert all(sextupoles.DETUNE_MM[0] <= abs(d) <= sextupoles.DETUNE_MM[1] for d in move.values())
+    assert all(-room[a][0] <= d <= room[a][1] for a, d in move.items())
+    assert all(after[a] == pytest.approx(before[a] + move.get(a, 0.0), abs=1e-6) for a in sextupoles.AXES)
+
+
+@needs_daq
 def test_strength_test_restores_and_fits(sext, monkeypatch):
     """The strength test on the soft IOC's supplies (the stand-in magnet service): 8 design settings + base scans, the
     fitted strength response equals the simulated one, LPS readings fitted, and the strengths restored at the end."""

@@ -578,21 +578,42 @@ def _method(given) -> tuple:
     return given if isinstance(given, tuple) else (given, None) if isinstance(given, str) else (None, given)
 
 
+def _room(axes: list[str], here: dict) -> dict:
+    """{axis: (room down, room up)}, mm from `here`, within the session's limits and the cams (_bounds)."""
+    lo, hi = _bounds(axes, actuate.state()["write"]["mover"])
+    return {a: (here[a] - lo[i], hi[i] - here[a]) for i, a in enumerate(axes)}
+
+
+def _draw(room: dict, rng) -> dict:
+    """A return trial's detune, {axis: mm}: the first DETUNE_AXES axes of `room`, in random order, with room for a size
+    drawn from DETUNE_MM with either sign (the other sign if that way has no room)."""
+    detune = {}
+    for a in (str(a) for a in rng.permutation(list(room))):
+        size, sign = float(rng.uniform(*DETUNE_MM)), float(rng.choice([-1, 1]))
+        for s in (sign, -sign):
+            if size <= room[a][1 if s > 0 else 0] and a not in detune:
+                detune[a] = s * size
+        if len(detune) == DETUNE_AXES:
+            return detune
+    raise RuntimeError(f"no room for a detune of {DETUNE_MM} mm on {DETUNE_AXES} of {list(room)} within the "
+                       "session's mover limits from here")
+
+
+def detune(axes: list[str] | None = None, seed: int | None = None) -> dict:
+    """Detune the movers as a return trial does, from where they are (Ryan 12-16: the chained demo's first step):
+    DETUNE_AXES of `axes` at random, each by DETUNE_MM with either sign, within the room the limits and the cams leave.
+    Returns the detune, {axis: mm}."""
+    here = where()
+    move = _draw(_room(axes or list(AXES), here), np.random.default_rng(seed))
+    print("detune " + ", ".join(f"{a} {d:+.3f}" for a, d in move.items()) + " mm")
+    go_to({a: here[a] + d for a, d in move.items()})
+    return move
+
+
 def _blocks(measure, methods, noise, blocks, rng, home, bases, approved, trials, approve_first, axes) -> None:
-    lo, hi = _bounds(axes, actuate.state()["write"]["mover"])       # at home: each axis's room (limits, cams)
-    room = {a: (home[a] - lo[i], hi[i] - home[a]) for i, a in enumerate(axes)}
+    room = _room(axes, home)                                        # at home: each axis's room (limits, cams)
     for block in range(blocks):
-        detune = {}
-        for a in (str(a) for a in rng.permutation(axes)):           # the first DETUNE_AXES axes with room for it
-            size, sign = float(rng.uniform(*DETUNE_MM)), float(rng.choice([-1, 1]))
-            for s in (sign, -sign):                                 # the other way if this way has no room
-                if size <= room[a][1 if s > 0 else 0] and a not in detune:
-                    detune[a] = s * size
-            if len(detune) == DETUNE_AXES:
-                break
-        if len(detune) < DETUNE_AXES:
-            raise RuntimeError(f"no room for a detune of {DETUNE_MM} mm on {DETUNE_AXES} of {axes} within the "
-                               "session's mover limits from here")
+        detune = _draw(room, rng)
         order = [str(m) for m in rng.permutation(list(methods))]
         print(f"block {block + 1}/{blocks}: detune " + ", ".join(f"{a} {d:+.3f}" for a, d in detune.items())
               + f" mm; order {order}")
